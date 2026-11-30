@@ -43,9 +43,8 @@ export function Home(): JSX.Element {
         <h1 className="hero-title">TVBox Desktop</h1>
         <p className="hero-sub">
           纯白极简的 Windows 影视聚合客户端 · 配置订阅 · 分类浏览 · 多线路选集播放 · 电视直播。
-          当前 <b>M1 到 M4 都已完成</b>：配置源与影视源管理、聚合搜索与分类浏览、详情选集、
-          内嵌播放器与一键转外部播放器（会自动检测本机装了哪个）、m3u/txt 直播、收藏与观看历史、
-          网页线路自动换出真播放地址，以及下面这几行「最近更新」内容位都能用了。
+          多站点聚合搜索、详情选集与内嵌播放，播不了自动换源续播，还能一键转到本机播放器；
+          支持 m3u/txt 直播、收藏与观看历史，下面几行「最近更新」帮你发现新内容。
         </p>
         <div className="hero-actions">
           <NavLink to="/settings" className="btn btn-primary">
@@ -256,67 +255,6 @@ export function Home(): JSX.Element {
         </div>
       </div>
 
-      <div className="section">
-        <div className="section-head">
-          <div className="section-title">开发里程碑</div>
-          <div className="section-more">详见项目根目录「功能框架.txt」</div>
-        </div>
-        <div className="milestones">
-          <div className="milestone done">
-            <div className="milestone-head">
-              <span className="milestone-code">M1</span>
-              <span className="tag tag-success">已完成</span>
-            </div>
-            <div className="milestone-title">项目骨架 + 纯白 UI + 配置源管理</div>
-            <div className="milestone-desc">
-              Electron/React/TS 工程、设计变量体系、配置源增删同步、影视源列表与连通性测试。
-            </div>
-          </div>
-          <div className="milestone done">
-            <div className="milestone-head">
-              <span className="milestone-code">M2</span>
-              <span className="tag tag-success">已完成</span>
-            </div>
-            <div className="milestone-title">聚合搜索 + 详情选集 + 播放器</div>
-            <div className="milestone-desc">
-              多站点并发搜索与同名合并、线路与剧集解析、ArtPlayer + hls.js 播放、
-              自动挑可播放线路、一键转外部播放器。
-            </div>
-          </div>
-          <div className="milestone done">
-            <div className="milestone-head">
-              <span className="milestone-code">M3</span>
-              <span className="tag tag-success">已完成</span>
-            </div>
-            <div className="milestone-title">直播 + 收藏 / 历史</div>
-            <div className="milestone-desc">
-              m3u 与 txt 分组直播源解析、频道分组与多线路、收藏夹、观看历史与首页继续观看。
-            </div>
-          </div>
-          <div className="milestone done">
-            <div className="milestone-head">
-              <span className="milestone-code">M4</span>
-              <span className="tag tag-success">已完成</span>
-            </div>
-            <div className="milestone-title">解析接口 + 首页内容位 + 外部播放器</div>
-            <div className="milestone-desc">
-              网页型地址自动换出真实播放地址（先自己读播放页，读不出来才按排行问解析接口）；
-              首页内容位（读配置 home.sections，没配就每个源一条「最近更新」）；
-              设置页一键检测本机播放器（扫常见路径 + 问系统默认打开方式）。
-            </div>
-          </div>
-          <div className="milestone doing">
-            <div className="milestone-head">
-              <span className="milestone-code">M5</span>
-              <span className="tag tag-accent">下一步</span>
-            </div>
-            <div className="milestone-title">打包发布</div>
-            <div className="milestone-desc">
-              electron-builder 产出 NSIS 安装包与免安装 zip。
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   )
 }

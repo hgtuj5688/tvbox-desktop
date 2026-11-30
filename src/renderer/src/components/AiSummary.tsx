@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { AiFrame, AiSummaryInput, AiSummaryResult } from '@shared/types'
 import { Icon } from '@/components/icons'
@@ -43,13 +43,26 @@ export function AiSummary({ input, hasKey, getVideo }: Props): JSX.Element {
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
   const cancelRef = useRef({ current: false })
+  /** 组件是否还挂着。卸载后异步回调一律不再 setState */
+  const aliveRef = useRef(true)
+
+  // 卸载（换集 key 重建 / 关闭播放器）时置位取消，让抽帧停止继续 seek，
+  // 并挡住之后异步流程里的 setState
+  useEffect(
+    () => () => {
+      cancelRef.current.current = true
+      aliveRef.current = false
+    },
+    []
+  )
 
   const busy = phase !== 'idle'
 
   const idle = (): void => {
+    if (!aliveRef.current) return
+    cancelRef.current = { current: false }
     setPhase('idle')
     setProgress(null)
-    cancelRef.current = { current: false }
   }
 
   const reset = (): void => {
@@ -68,9 +81,10 @@ export function AiSummary({ input, hasKey, getVideo }: Props): JSX.Element {
     setCopied(false)
     setPhase('summarize')
     try {
-      setResult(await window.api.ai.summarize(input))
+      const r = await window.api.ai.summarize(input)
+      if (aliveRef.current) setResult(r)
     } catch (err) {
-      setError((err as Error).message)
+      if (aliveRef.current) setError((err as Error).message)
     } finally {
       idle()
     }
@@ -98,11 +112,13 @@ export function AiSummary({ input, hasKey, getVideo }: Props): JSX.Element {
         maxFrames: MAX_FRAMES,
         width: 512,
         quality: 0.7,
-        onProgress: setProgress,
+        onProgress: (p) => {
+          if (aliveRef.current) setProgress(p)
+        },
         cancel: cancelRef.current
       })
     } catch (err) {
-      setError((err as Error).message)
+      if (aliveRef.current) setError((err as Error).message)
       idle()
       return
     }
@@ -114,9 +130,10 @@ export function AiSummary({ input, hasKey, getVideo }: Props): JSX.Element {
     setFrames(shots)
     setPhase('summarize')
     try {
-      setResult(await window.api.ai.summarizeVisual(input, shots.slice(0, SEND_FRAMES)))
+      const r = await window.api.ai.summarizeVisual(input, shots.slice(0, SEND_FRAMES))
+      if (aliveRef.current) setResult(r)
     } catch (err) {
-      setError((err as Error).message)
+      if (aliveRef.current) setError((err as Error).message)
     } finally {
       idle()
     }
@@ -148,8 +165,12 @@ export function AiSummary({ input, hasKey, getVideo }: Props): JSX.Element {
               className="btn btn-sm"
               onClick={() => {
                 void navigator.clipboard.writeText(result.text).then(
-                  () => setCopied(true),
-                  () => setCopied(false)
+                  () => {
+                    if (aliveRef.current) setCopied(true)
+                  },
+                  () => {
+                    if (aliveRef.current) setCopied(false)
+                  }
                 )
               }}
             >

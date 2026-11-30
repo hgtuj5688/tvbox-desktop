@@ -227,9 +227,13 @@ export function Live(): JSX.Element {
     }
   }, [url, resolved?.referer, settings?.accent, notify])
 
+  /** 点频道的递增序号：快速连点时，晚返回的旧探线结果按序号丢弃（仿照上面 resolve effect 的 cancelled 写法） */
+  const playSeqRef = useRef(0)
+
   /** 点频道：先挑一条体检通过的线路，没有就当场探一遍 */
   const play = useCallback(
     async (channel: LiveChannelEntry): Promise<void> => {
+      const seq = ++playSeqRef.current
       setPicked(channel)
       setPickSeq((n) => n + 1)
 
@@ -245,13 +249,15 @@ export function Live(): JSX.Element {
       setPicking(true)
       try {
         const next = await probe(urls)
+        // 探线期间用户已经点了别的频道，这次结果作废，别覆盖新频道的线路
+        if (playSeqRef.current !== seq) return
         const hit = next ? channel.urls.findIndex((u) => next[u.url]?.ok) : -1
         if (hit > 0) setLineIndex(hit)
         else if (next && hit < 0) {
           notify(`${channel.name}：${urls.length} 条线路都没拉起来，可以换一个频道试试`, 'warn')
         }
       } finally {
-        setPicking(false)
+        if (playSeqRef.current === seq) setPicking(false)
       }
     },
     [health, notify, probe]

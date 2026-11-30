@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
 import { useApp } from '@/store/useApp'
@@ -372,9 +372,22 @@ function ParseSettingsSection(): JSX.Element {
   const [url, setUrl] = useState('')
   const [flags, setFlags] = useState('')
   const [adding, setAdding] = useState(false)
+  const [testingAll, setTestingAll] = useState(false)
+  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  // cancelled：点「取消」或组件卸载时置位，循环里不再取新任务，setState 前都先检查
+  const cancelledRef = useRef(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelledRef.current = true
+    }
+  }, [])
 
   const reload = useCallback(async (): Promise<void> => {
-    setList(await window.api.parse.list())
+    const next = await window.api.parse.list()
+    if (mountedRef.current) setList(next)
   }, [])
 
   // sources 作为依赖：同步完配置源以后，配置里带的解析接口应该立刻出现在这里
@@ -386,18 +399,45 @@ function ParseSettingsSection(): JSX.Element {
     setBusy(item.url)
     try {
       const r = await window.api.parse.test(item.url)
-      setResults((prev) => ({ ...prev, [item.url]: r }))
+      if (mountedRef.current) setResults((prev) => ({ ...prev, [item.url]: r }))
       await reload()
     } catch (err) {
-      notify((err as Error).message, 'danger')
+      if (mountedRef.current) notify((err as Error).message, 'danger')
     } finally {
-      setBusy('')
+      if (mountedRef.current) setBusy('')
     }
   }
 
   const testAll = async (): Promise<void> => {
-    for (const item of list) await test(item)
-    notify('全部测完了，排行已经按结果更新', 'success')
+    const targets = list
+    if (!targets.length) return
+    cancelledRef.current = false
+    setTestingAll(true)
+    setProgress({ done: 0, total: targets.length })
+    let cursor = 0
+    let done = 0
+    // 4 个并发 worker 共享一个游标，谁空谁取下一条，避免串行等满 20 秒超时
+    const worker = async (): Promise<void> => {
+      while (!cancelledRef.current) {
+        const item = targets[cursor++]
+        if (!item) return
+        try {
+          const r = await window.api.parse.test(item.url)
+          if (cancelledRef.current) return
+          setResults((prev) => ({ ...prev, [item.url]: r }))
+        } catch (err) {
+          if (!cancelledRef.current) notify((err as Error).message, 'danger')
+        }
+        done += 1
+        if (!cancelledRef.current) setProgress({ done, total: targets.length })
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()))
+    if (mountedRef.current) {
+      await reload()
+      if (!cancelledRef.current) notify('全部测完了，排行已经按结果更新', 'success')
+      setTestingAll(false)
+    }
   }
 
   const add = async (): Promise<void> => {
@@ -473,7 +513,7 @@ function ParseSettingsSection(): JSX.Element {
                     <button
                       type="button"
                       className="btn btn-sm"
-                      disabled={busy === item.url}
+                      disabled={busy === item.url || testingAll}
                       onClick={() => void test(item)}
                     >
                       {busy === item.url ? <span className="spin" /> : <Icon name="check" size={13} />}
@@ -534,16 +574,34 @@ function ParseSettingsSection(): JSX.Element {
 
         {list.length ? (
           <div className="hstack" style={{ marginTop: 10 }}>
-            <button type="button" className="btn btn-sm" disabled={!!busy} onClick={() => void testAll()}>
-              <Icon name="check" size={13} />
-              逐个测一遍
-            </button>
             <button
               type="button"
               className="btn btn-sm"
+              disabled={!!busy || testingAll}
+              onClick={() => void testAll()}
+            >
+              {testingAll ? <span className="spin" /> : <Icon name="check" size={13} />}
+              {testingAll ? `测试中 ${progress.done}/${progress.total}` : '逐个测一遍'}
+            </button>
+            {testingAll ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  cancelledRef.current = true
+                }}
+              >
+                取消测试
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={testingAll}
               onClick={async () => {
                 setResults({})
-                setList(await window.api.parse.resetStats())
+                const next = await window.api.parse.resetStats()
+                if (mountedRef.current) setList(next)
                 notify('排行已清空', 'success')
               }}
             >
@@ -556,11 +614,60 @@ function ParseSettingsSection(): JSX.Element {
   )
 }
 
+/** 通用区块自己拥有（界面上可编辑）的字段。保存时只提交这些，不碰 ai / searchHistory / 播放记忆等别处写入的设置 */
+type GeneralPatch = Pick<
+  AppSettings,
+  | 'concurrency'
+  | 'timeout'
+  | 'theme'
+  | 'density'
+  | 'accent'
+  | 'userAgent'
+  | 'filterCommentary'
+  | 'externalPlayer'
+>
+
+/** 按固定键序抽取通用字段，既用于提交 patch，也用于稳定地比较 dirty */
+function pickGeneral(s: AppSettings): GeneralPatch {
+  return {
+    concurrency: s.concurrency,
+    timeout: s.timeout,
+    theme: s.theme,
+    density: s.density,
+    accent: s.accent,
+    userAgent: s.userAgent,
+    filterCommentary: s.filterCommentary,
+    externalPlayer: s.externalPlayer
+  }
+}
+
 function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
   const [draft, setDraft] = useState<AppSettings>(settings)
-  useEffect(() => setDraft(settings), [settings])
+  // 用户是否动手编辑过：没编辑过才跟随外部 settings 同步；编辑过则保留草稿，
+  // 避免保活播放器写音量、TopBar 写搜索历史这类外部变更把未保存的表单冲掉
+  const editedRef = useRef(false)
+  useEffect(() => {
+    if (!editedRef.current) setDraft(settings)
+  }, [settings])
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings)
+  const patchDraft = (part: Partial<AppSettings>): void => {
+    editedRef.current = true
+    setDraft((prev) => ({ ...prev, ...part }))
+  }
+
+  const dirty = JSON.stringify(pickGeneral(draft)) !== JSON.stringify(pickGeneral(settings))
+
+  const save = async (): Promise<void> => {
+    const patch = pickGeneral(draft)
+    await onPatch(patch)
+    editedRef.current = false
+    setDraft((prev) => ({ ...prev, ...patch }))
+  }
+
+  const discard = (): void => {
+    editedRef.current = false
+    setDraft(settings)
+  }
 
   // 点「检测本机播放器」之前不主动扫，因为这个动作要摸一遍磁盘上的常见安装路径
   const [players, setPlayers] = useState<PlayerInfo[] | null>(null)
@@ -590,7 +697,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               min={1}
               max={32}
               value={draft.concurrency}
-              onChange={(e) => setDraft({ ...draft, concurrency: clampInt(e.target.value, 1, 32, 8) })}
+              onChange={(e) => patchDraft({ concurrency: clampInt(e.target.value, 1, 32, 8) })}
             />
             <div className="field-hint">同时请求的站点数量，过大可能被部分站点限流（1–32）</div>
           </div>
@@ -602,16 +709,28 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               min={3}
               max={120}
               value={draft.timeout}
-              onChange={(e) => setDraft({ ...draft, timeout: clampInt(e.target.value, 3, 120, 20) })}
+              onChange={(e) => patchDraft({ timeout: clampInt(e.target.value, 3, 120, 20) })}
             />
             <div className="field-hint">单个站点搜索与详情请求的最长等待时间</div>
+          </div>
+          <div className="field">
+            <label>界面外观</label>
+            <select
+              className="input"
+              value={draft.theme ?? 'light'}
+              onChange={(e) => patchDraft({ theme: e.target.value as AppSettings['theme'] })}
+            >
+              <option value="light">纯白浅色</option>
+              <option value="dark">护眼深色（夜间观影）</option>
+              <option value="system">跟随系统主题</option>
+            </select>
           </div>
           <div className="field">
             <label>界面密度</label>
             <select
               className="input"
               value={draft.density}
-              onChange={(e) => setDraft({ ...draft, density: e.target.value as AppSettings['density'] })}
+              onChange={(e) => patchDraft({ density: e.target.value as AppSettings['density'] })}
             >
               <option value="compact">紧凑（推荐，信息更多）</option>
               <option value="comfortable">宽松</option>
@@ -625,7 +744,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
                 type="color"
                 style={{ width: 48, padding: 2 }}
                 value={draft.accent}
-                onChange={(e) => setDraft({ ...draft, accent: e.target.value })}
+                onChange={(e) => patchDraft({ accent: e.target.value })}
               />
               <span className="mono fs-12">{draft.accent}</span>
             </div>
@@ -635,7 +754,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
               <Switch
                 checked={draft.filterCommentary}
-                onChange={(next) => setDraft({ ...draft, filterCommentary: next })}
+                onChange={(next) => patchDraft({ filterCommentary: next })}
               />
               <span className="fs-13 text-2">
                 {draft.filterCommentary ? '隐藏解说 / 速看 / 混剪' : '全部显示'}
@@ -650,7 +769,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
           <input
             className="input"
             value={draft.userAgent}
-            onChange={(e) => setDraft({ ...draft, userAgent: e.target.value })}
+            onChange={(e) => patchDraft({ userAgent: e.target.value })}
           />
           <div className="field-hint">部分站点会校验 UA，异常时可以先恢复默认</div>
         </div>
@@ -664,7 +783,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             placeholder="留空则自动探测 PotPlayer / mpv / VLC"
             value={draft.externalPlayer.command}
             onChange={(e) =>
-              setDraft({ ...draft, externalPlayer: { ...draft.externalPlayer, command: e.target.value } })
+              patchDraft({ externalPlayer: { ...draft.externalPlayer, command: e.target.value } })
             }
           />
           <div className="field-hint">
@@ -715,8 +834,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
                     type="button"
                     className="btn btn-sm"
                     onClick={() =>
-                      setDraft({
-                        ...draft,
+                      patchDraft({
                         externalPlayer: { ...draft.externalPlayer, command: p.path }
                       })
                     }
@@ -735,8 +853,7 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             className="input mono"
             value={(draft.externalPlayer.args ?? []).join(' ')}
             onChange={(e) =>
-              setDraft({
-                ...draft,
+              patchDraft({
                 externalPlayer: { ...draft.externalPlayer, args: e.target.value.split(/\s+/).filter(Boolean) }
               })
             }
@@ -748,11 +865,11 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             type="button"
             className="btn btn-primary"
             disabled={!dirty}
-            onClick={() => void onPatch(draft)}
+            onClick={() => void save()}
           >
             保存设置
           </button>
-          <button type="button" className="btn" disabled={!dirty} onClick={() => setDraft(settings)}>
+          <button type="button" className="btn" disabled={!dirty} onClick={discard}>
             放弃修改
           </button>
         </div>
@@ -764,12 +881,17 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
 function AiSettingsSection({ settings, onPatch }: GeneralProps): JSX.Element {
   const [draft, setDraft] = useState<AppSettings>(settings)
   const [showKey, setShowKey] = useState(false)
-  useEffect(() => setDraft(settings), [settings])
+  // 与通用区块同理：用户编辑过就不再被外部 settings 变更整体重置
+  const editedRef = useRef(false)
+  useEffect(() => {
+    if (!editedRef.current) setDraft(settings)
+  }, [settings])
 
   const dirty = JSON.stringify(draft.ai) !== JSON.stringify(settings.ai)
   const hasKey = (settings.ai?.apiKey ?? '').trim().length > 0
 
   const patchAi = (part: Partial<AppSettings['ai']>): void => {
+    editedRef.current = true
     setDraft({ ...draft, ai: { ...draft.ai, ...part } })
   }
 
@@ -840,11 +962,23 @@ function AiSettingsSection({ settings, onPatch }: GeneralProps): JSX.Element {
             type="button"
             className="btn btn-primary"
             disabled={!dirty}
-            onClick={() => void onPatch({ ai: draft.ai })}
+            onClick={() => {
+              void onPatch({ ai: draft.ai }).then(() => {
+                editedRef.current = false
+              })
+            }}
           >
             保存设置
           </button>
-          <button type="button" className="btn" disabled={!dirty} onClick={() => setDraft(settings)}>
+          <button
+            type="button"
+            className="btn"
+            disabled={!dirty}
+            onClick={() => {
+              editedRef.current = false
+              setDraft(settings)
+            }}
+          >
             放弃修改
           </button>
         </div>

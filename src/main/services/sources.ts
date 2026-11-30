@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { ConfigSource, ParsedConfig } from '@shared/types'
+import type { ConfigSource, HeaderRule, ParsedConfig } from '@shared/types'
 import { parseConfig, loadConfigSource } from './config'
 import { getSettings } from './settings'
 import { readStore, writeStore } from './store'
@@ -39,6 +39,15 @@ export async function hydrate(): Promise<void> {
 
 export function getParsed(sourceId: string): ParsedConfig | undefined {
   return parsedCache.get(sourceId)
+}
+
+/** 同步获取当前所有已启用配置源的全局 headers 规则（供 webRequest 会话层零开销读取） */
+export function getCachedHeaderRules(): HeaderRule[] {
+  const out: HeaderRule[] = []
+  for (const parsed of parsedCache.values()) {
+    if (parsed.headers?.length) out.push(...parsed.headers)
+  }
+  return out
 }
 
 export async function addSource(input: {
@@ -91,7 +100,15 @@ export async function updateSource(
   if (patch.url) next.kind = /^https?:\/\//i.test(patch.url) ? 'url' : 'file'
   list[idx] = next
   await saveSources(list)
-  if (patch.enabled === false) parsedCache.delete(id)
+  if (patch.enabled === false) {
+    parsedCache.delete(id)
+  } else if (patch.enabled === true && next.raw) {
+    try {
+      parsedCache.set(id, parseConfig(next.raw, { sourceId: next.id, sourceName: next.name }))
+    } catch {
+      /* 忽略回填失败，等用户手动同步 */
+    }
+  }
   return next
 }
 

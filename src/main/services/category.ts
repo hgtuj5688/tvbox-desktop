@@ -1,38 +1,49 @@
-import type { CategoryBucket, CategoryPage, CategorySiteIds, CategorySub, Site, SiteClass, SiteSearchResult, Vod } from '@shared/types'
-import { buildCmsBrowseUrl, buildCmsUrl, asArray, isCmsOk } from './cms'
+import type {
+  CategoryBucket,
+  CategoryFilter,
+  CategoryPage,
+  CategorySiteIds,
+  CategorySub,
+  FieldSupportStatus,
+  FilterDimension,
+  FilterField,
+  Site,
+  SiteClass,
+  SiteFilterCapability,
+  SiteFilterMode,
+  SiteSearchResult,
+  Vod
+} from '@shared/types'
+import {
+  matchesArea,
+  matchesGenre,
+  matchesLang,
+  matchesVodFilter,
+  matchesYear,
+  parseNativeFilters,
+  toServerAreaParam
+} from '@shared/filterMeta'
+import { asArray, buildCmsBrowseUrl, buildCmsUrl, isCmsOk } from './cms'
+import type { CmsFilterParams } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { cmsItemToVod } from './search'
 import { getSettings } from './settings'
 import { getSites, resolveHeader } from './sites'
+import { readStore, writeStore } from './store'
 
 /**
- * 分类浏览。
+ * 分类浏览与源筛选能力引擎。
  *
- * 每个采集站都有自己的分类树（`?ac=list` 返回的 `class` 数组，元素形如
- * `{type_id, type_name, type_pid}`）。同一个大类在各站点的叫法和 id 都不一样：
- *   非凡/电影天堂：电影片#1 连续剧#2 综艺片#3 动漫片#4
- *   量子资源：    电影片#1 连续剧#2 综艺片#3 动漫片#4 电影解说#35 体育#36 …
- *   素博资源：    电影#1 电视剧#2 动漫#3 综艺#4 纪录片#5 体育赛事#23 …
- * 所以这里把各站的分类归并到一组固定的中文大类（见 BUCKETS），
- * 大类下再按子分类（动作片 / 韩剧 / 大陆综艺 …）细分（见 SUBS）。
- *
- * 三个实测结论决定了查询方式：
- *   1. 父分类 id 查不出东西（`t=1` 返回 0 条），必须展开到叶子分类；
- *   2. 重复的 t 参数是按 OR 处理的（`t=6&t=7` 的 total 等于两者各自之和），
- *      所以一次请求就能覆盖一个站点在某个分类下的全部叶子；
- *   3. **归并必须按叶子分类名来判**，不能只看顶层分类：天堂／量子的「记录片」
- *      挂在「电影片」下面，非凡／天堂的「短剧」挂在「连续剧」下面，量子／天堂的
- *      「动画片」也挂在「电影片」下面——只看顶层就会把这些全算进电影或电视剧。
+ * 1. 把各采集站的分类树归并到固定中文大类 + 子分类（全部展开到叶子 id）；
+ * 2. 真实探测并缓存各站点对 area / year / class / lang / by=score / h 的服务端支持情况
+ *    —— 不仅检查 HTTP 200，还会与基准页对比 total、vod_id 列表以及返回影片的实际元数据；
+ * 3. 发起分类浏览时：对服务端实测支持的条件直接传给接口（全库分页生效），
+ *    对服务端不支持的条件诚实走本地结果过滤并明确回传 filterMode / serverApplied / localApplied。
  */
 
 /** 「作品类型」之外的分类，连同它整棵子树一起丢掉 */
 const SKIP = /(解说|演员|明星|资讯|新闻|预告|花絮|伦理|福利|写真|片花|榜单)/
 
-/**
- * 归并规则：从上往下第一个命中的就是结果，所以顺序有讲究
- * （「短剧」必须排在「电视剧」前面，否则会被「剧」吃掉）。
- * 「电影」里也不能写 `片$`：那会把「综艺片」「动漫片」「纪录片」全吃成电影。
- */
 const BUCKETS: Array<{ name: string; re: RegExp }> = [
   { name: '电影', re: /电影|影院/ },
   { name: '短剧', re: /短剧|微剧|竖屏/ },
@@ -44,31 +55,12 @@ const BUCKETS: Array<{ name: string; re: RegExp }> = [
   { name: '电视剧', re: /电视剧|连续剧|电视|剧集|国产剧|美剧|韩剧|日剧|港剧|台剧|泰剧/ }
 ]
 
-/** 目录里大类的展示顺序 */
 const ORDER = ['电影', '电视剧', '动漫', '综艺', '纪录片', '短剧', '体育', '少儿']
 
-/**
- * 叶子名自己也命中某个大类、但它挂在另一个作品大类底下时的例外。
- *
- * 归并的主规则是「叶子名优先，认不出才往上找父分类」，这是为了救
- * `记录片`（挂在电影片下、该进纪录片）和 `短剧`（挂在连续剧下）。
- * 但同一条规则会把「电影片 → 动画片」判成动漫，而它放的其实是动画电影
- * （跟光速 / 素博的「动漫电影」是同一类东西），于是同一类内容裂成
- * 「电影 → 动画」和「动漫 → 动画片」两个区。
- *
- * 所以这里精确列出要跟着父分类走的叶子：父正则只对着祖先链匹配，
- * 别的站点真把「动画片」挂在「动漫片」下时不受影响。
- */
 const LEAF_FOLLOWS_PARENT: Array<{ leaf: RegExp; parent: RegExp; bucket: string }> = [
   { leaf: /^动画片$/, parent: /电影/, bucket: '电影' }
 ]
 
-/**
- * 子分类归一表。各站点对同一个子分类的叫法差别很大
- * （韩剧 / 韩国剧、美剧 / 欧美剧、港澳剧 / 香港剧），
- * 不归一的话目录里会并排出现「韩剧」和「韩国剧」两个标签。
- * 没命中的就用叶子自己的名字，所以没见过的站点也能正常显示。
- */
 const SUBS: Record<string, Array<{ name: string; re: RegExp }>> = {
   电影: [
     { name: '动作', re: /动作/ },
@@ -129,31 +121,218 @@ const SUBS: Record<string, Array<{ name: string; re: RegExp }>> = {
 interface ClassCacheEntry {
   at: number
   classes: SiteClass[]
+  nativeFilters?: Record<string, FilterDimension[]>
 }
 
-/** 分类树半天不会变，缓存 10 分钟，免得每次进目录页都打一轮请求 */
-const CLASS_TTL = 10 * 60 * 1000
-const classCache = new Map<string, ClassCacheEntry>()
-const inflight = new Map<string, Promise<SiteClass[]>>()
-/** 换一次配置源就 +1，用来认出「还在飞的那次请求」属于上一套源 */
-let categoryGeneration = 0
+interface BaselineSnapshot {
+  at: number
+  total: number
+  ids: string[]
+}
 
-/**
- * 配置源一变就把分类树缓存清掉。
- * 缓存按站点 key 存，换一整套订阅后 key 不同本来也会自然失效，
- * 但「原地改掉某个源的地址」时 key 可能没变，而它的分类树已经换了，
- * 所以由 index.ts 在增删改/同步配置源时主动作废。
- */
+interface StoredCapabilityRecord {
+  api: string
+  filterable: boolean
+  cap: SiteFilterCapability
+}
+
+const CAP_STORE_NAME = 'filter-caps'
+const CLASS_TTL = 10 * 60 * 1000
+const CAP_TTL = 24 * 60 * 60 * 1000
+const BASELINE_TTL = 15 * 60 * 1000
+
+const classCache = new Map<string, ClassCacheEntry>()
+const inflight = new Map<string, Promise<ClassCacheEntry>>()
+const baselineCache = new Map<string, BaselineSnapshot>()
+const capCache = new Map<string, StoredCapabilityRecord>()
+let capLoaded = false
+
+/** 换一次配置源就 +1，挡住旧配置源在飞请求回写缓存 */
+let categoryGeneration = 0
+/** 分类浏览请求令牌：新筛选发起时，旧任务尽快停止继续派发子请求 */
+let browseToken = 0
+
+export function cancelBrowse(): void {
+  browseToken++
+}
+
 export function clearCategoryCache(): void {
   classCache.clear()
   inflight.clear()
-  // inflight.clear() 只是让后来者重新发请求，**已经在飞的那次**跑完照样会
-  // 把结果写进 classCache —— 于是上一套源的分类树又盖回来了。用代次号挡住。
+  baselineCache.clear()
+  capCache.clear()
+  capLoaded = false
   categoryGeneration++
+  browseToken++
 }
 
 function str(value: unknown): string {
   return value === undefined || value === null ? '' : String(value).trim()
+}
+
+async function ensureCapStore(): Promise<void> {
+  if (capLoaded) return
+  capLoaded = true
+  const raw = await readStore<Record<string, StoredCapabilityRecord>>(CAP_STORE_NAME, {})
+  if (!raw || typeof raw !== 'object') return
+  const now = Date.now()
+  for (const [k, rec] of Object.entries(raw)) {
+    if (!rec?.cap || !rec.api) continue
+    if (now - (rec.cap.probedAt ?? 0) > CAP_TTL) continue
+    capCache.set(k, rec)
+  }
+}
+
+function persistCapStore(): void {
+  const out: Record<string, StoredCapabilityRecord> = {}
+  for (const [k, v] of capCache) out[k] = v
+  writeStore(CAP_STORE_NAME, out)
+}
+
+function defaultCapability(site: Site, nativeFilters?: Record<string, FilterDimension[]>): SiteFilterCapability {
+  const isCms = site.type === 3 || site.type === 4
+  const mergedFilters = mergeFilters(site.filters, nativeFilters)
+
+  if (site.unsupported) {
+    return {
+      siteKey: site.key,
+      siteName: site.name,
+      siteType: site.type,
+      configFilterable: Boolean(site.filterable),
+      probed: true,
+      probedAt: Date.now(),
+      fields: {
+        area: 'unsupported',
+        year: 'unsupported',
+        class: 'unsupported',
+        lang: 'unsupported',
+        byScore: 'unsupported',
+        hours: 'unsupported'
+      },
+      nativeFilters: mergedFilters,
+      reason: site.unsupported
+    }
+  }
+
+  if (!isCms) {
+    return {
+      siteKey: site.key,
+      siteName: site.name,
+      siteType: site.type,
+      configFilterable: Boolean(site.filterable),
+      probed: true,
+      probedAt: Date.now(),
+      fields: {
+        area: 'unsupported',
+        year: 'unsupported',
+        class: 'unsupported',
+        lang: 'unsupported',
+        byScore: 'unsupported',
+        hours: 'unsupported'
+      },
+      nativeFilters: mergedFilters,
+      reason: site.type === 1 ? '网页规则源不支持服务端筛选，仅支持过滤已加载结果' : '该源类型不支持服务端筛选'
+    }
+  }
+
+  if (!site.filterable) {
+    return {
+      siteKey: site.key,
+      siteName: site.name,
+      siteType: site.type,
+      configFilterable: false,
+      probed: true,
+      probedAt: Date.now(),
+      fields: {
+        area: 'unsupported',
+        year: 'unsupported',
+        class: 'unsupported',
+        lang: 'unsupported',
+        byScore: 'unsupported',
+        hours: 'unsupported'
+      },
+      nativeFilters: mergedFilters,
+      reason: '站点配置 filterable=0，未开启服务端筛选，仅支持过滤已加载结果'
+    }
+  }
+
+  return {
+    siteKey: site.key,
+    siteName: site.name,
+    siteType: site.type,
+    configFilterable: true,
+    probed: false,
+    probedAt: 0,
+    fields: {
+      area: 'unknown',
+      year: 'unknown',
+      class: 'unknown',
+      lang: 'unknown',
+      byScore: 'unknown',
+      hours: 'unknown'
+    },
+    nativeFilters: mergedFilters
+  }
+}
+
+function mergeFilters(
+  a?: Record<string, FilterDimension[]>,
+  b?: Record<string, FilterDimension[]>
+): Record<string, FilterDimension[]> | undefined {
+  if (!a && !b) return undefined
+  return { ...(a ?? {}), ...(b ?? {}) }
+}
+
+function buildCapabilityReason(cap: SiteFilterCapability): string | undefined {
+  if (!cap.configFilterable) return '站点配置 filterable=0，仅支持过滤已加载结果'
+  if (cap.siteType !== 3 && cap.siteType !== 4) return cap.reason
+  if (!cap.probed) return undefined
+  const f = cap.fields
+  const supported = [
+    f.area === 'supported' ? '地区' : '',
+    f.year === 'supported' ? '年份' : '',
+    f.class === 'supported' ? '题材' : '',
+    f.lang === 'supported' ? '语言' : '',
+    f.byScore === 'supported' ? '评分排序' : ''
+  ].filter(Boolean)
+  if (!supported.length) {
+    return '实测服务端会忽略地区/年份/题材/语言参数，仅支持过滤已加载结果'
+  }
+  return undefined
+}
+
+async function getOrInitCapability(site: Site): Promise<SiteFilterCapability> {
+  await ensureCapStore()
+  const cachedClass = classCache.get(site.key)
+  const stored = capCache.get(site.key)
+  if (
+    stored &&
+    stored.api === site.api &&
+    stored.filterable === Boolean(site.filterable) &&
+    Date.now() - stored.cap.probedAt < CAP_TTL
+  ) {
+    const mergedFilters = mergeFilters(site.filters, cachedClass?.nativeFilters ?? stored.cap.nativeFilters)
+    return {
+      ...stored.cap,
+      siteName: site.name,
+      nativeFilters: mergedFilters
+    }
+  }
+  return defaultCapability(site, cachedClass?.nativeFilters)
+}
+
+function saveCapability(site: Site, cap: SiteFilterCapability): void {
+  const next: SiteFilterCapability = {
+    ...cap,
+    siteName: site.name,
+    reason: buildCapabilityReason(cap) ?? cap.reason
+  }
+  capCache.set(site.key, {
+    api: site.api,
+    filterable: Boolean(site.filterable),
+    cap: next
+  })
+  persistCapStore()
 }
 
 /** 把 `class` 数组归一化成 {id,name,pid}，缺字段的条目直接丢掉 */
@@ -167,33 +346,23 @@ export function normalizeClasses(raw: unknown): SiteClass[] {
     .filter((c) => c.id && c.name)
 }
 
-/**
- * 收集某个分类子树下的**叶子** id。
- * 有子分类就往下一路展开（父分类 id 查不出东西），没有子分类就用自己。
- */
 export function leafIds(classes: SiteClass[], rootId: string): string[] {
   const children = classes.filter((c) => c.pid === rootId)
   if (!children.length) return [rootId]
   return children.flatMap((c) => leafIds(classes, c.id))
 }
 
-/** 把站点自己的分类名归到固定大类 */
 export function bucketOf(name: string): string | null {
   if (!name || SKIP.test(name)) return null
   for (const { name: bucket, re } of BUCKETS) if (re.test(name)) return bucket
   return null
 }
 
-/** 把叶子分类名归到某个大类下的子分类；没命中的就用它自己的名字 */
 export function subOf(bucket: string, leafName: string): string {
   for (const { name, re } of SUBS[bucket] ?? []) if (re.test(leafName)) return name
   return leafName
 }
 
-/**
- * 从叶子往上找它的祖先链（叶子自己排第一）。
- * 走到顶级（pid === '0'）或者父节点不存在就停，顺便用 depth 兜住脏数据造成的环。
- */
 function ancestry(leaf: SiteClass, byId: Map<string, SiteClass>): SiteClass[] {
   const chain: SiteClass[] = []
   let cur: SiteClass | undefined = leaf
@@ -205,32 +374,24 @@ function ancestry(leaf: SiteClass, byId: Map<string, SiteClass>): SiteClass[] {
   return chain
 }
 
-/** 归一化后的叶子：位于哪个大类、哪个子分类 */
 interface Leaf {
   id: string
   bucket: string
   sub: string
-  /** 归一表里的位置，用来给子分类排稳定顺序 */
   order: number
 }
 
 function collectLeaves(classes: SiteClass[]): Leaf[] {
   const byId = new Map(classes.map((c) => [c.id, c]))
-  // 有子节点的都不是叶子
   const parents = new Set(classes.filter((c) => c.pid !== '0').map((c) => c.pid))
   const leaves: Leaf[] = []
 
   for (const leaf of classes) {
     if (parents.has(leaf.id)) continue
-
     const chain = ancestry(leaf, byId)
-    // 祖先链上只要有「解说 / 伦理 / 预告」这类非作品分类，整棵子树都丢掉
     if (chain.some((c) => SKIP.test(c.name))) continue
 
-    // 叶子自己的名字优先，认不出来才往上找父分类（「动作片」→「电影片」）
-    // bucketOf 对 SKIP 名返回 null，所以这一步天然会跳过被挡的祖先
     let bucket = chain.map((c) => bucketOf(c.name)).find((b): b is string => Boolean(b))
-
     const follow = LEAF_FOLLOWS_PARENT.find(
       (r) => r.leaf.test(leaf.name) && chain.some((c) => r.parent.test(c.name))
     )
@@ -245,28 +406,28 @@ function collectLeaves(classes: SiteClass[]): Leaf[] {
   return leaves
 }
 
-async function loadClasses(site: Site): Promise<SiteClass[]> {
+async function loadClasses(site: Site): Promise<ClassCacheEntry> {
   const cached = classCache.get(site.key)
-  if (cached && Date.now() - cached.at < CLASS_TTL) return cached.classes
+  if (cached && Date.now() - cached.at < CLASS_TTL) return cached
 
   const pending = inflight.get(site.key)
   if (pending) return pending
 
   const gen = categoryGeneration
 
-  const task = (async (): Promise<SiteClass[]> => {
+  const task = (async (): Promise<ClassCacheEntry> => {
     try {
       const url = buildCmsUrl(site, { ac: 'list' })
       const text = await fetchText(url, { header: await resolveHeader(site, url) })
-      const payload = parseLooseJson(text)
-      if (!isCmsOk(payload)) return []
-      const classes = normalizeClasses((payload as Record<string, unknown>).class)
-      // 期间换过配置源就别写回缓存了，否则上一套源的分类树会盖住新的
-      if (gen === categoryGeneration) classCache.set(site.key, { at: Date.now(), classes })
-      return classes
+      const payload = parseLooseJson<Record<string, unknown>>(text)
+      if (!isCmsOk(payload)) return { at: Date.now(), classes: [] }
+      const classes = normalizeClasses(payload.class)
+      const nativeFilters = parseNativeFilters(payload.filters)
+      const entry: ClassCacheEntry = { at: Date.now(), classes, nativeFilters }
+      if (gen === categoryGeneration) classCache.set(site.key, entry)
+      return entry
     } catch {
-      // 分类拉不到不该让整个目录页崩掉，当作这个站点没有目录
-      return []
+      return { at: Date.now(), classes: [] }
     } finally {
       inflight.delete(site.key)
     }
@@ -280,11 +441,13 @@ async function loadClasses(site: Site): Promise<SiteClass[]> {
 export async function listCategories(): Promise<CategoryBucket[]> {
   const sites = (await getSites()).filter((s) => s.enabled && (s.type === 3 || s.type === 4))
   const trees = await Promise.all(
-    sites.map(async (site) => ({ site, classes: await loadClasses(site) }))
+    sites.map(async (site) => ({ site, classes: (await loadClasses(site)).classes }))
   )
 
-  // 大类 → 子分类 → 站点 → 叶子 id
-  const grouped = new Map<string, Map<string, Map<string, { name: string; ids: Set<string>; order: number }>>>()
+  const grouped = new Map<
+    string,
+    Map<string, Map<string, { name: string; ids: Set<string>; order: number }>>
+  >()
 
   for (const { site, classes } of trees) {
     for (const leaf of collectLeaves(classes)) {
@@ -292,7 +455,11 @@ export async function listCategories(): Promise<CategoryBucket[]> {
       grouped.set(leaf.bucket, subs)
       const sitesOfSub = subs.get(leaf.sub) ?? new Map()
       subs.set(leaf.sub, sitesOfSub)
-      const entry = sitesOfSub.get(site.key) ?? { name: site.name, ids: new Set<string>(), order: leaf.order }
+      const entry = sitesOfSub.get(site.key) ?? {
+        name: site.name,
+        ids: new Set<string>(),
+        order: leaf.order
+      }
       for (const id of leafIds(classes, leaf.id)) entry.ids.add(id)
       sitesOfSub.set(site.key, entry)
     }
@@ -306,9 +473,12 @@ export async function listCategories(): Promise<CategoryBucket[]> {
         .filter(([, v]) => v.ids.size)
         .map(([siteKey, v]) => ({ siteKey, siteName: v.name, typeIds: [...v.ids] }))
       if (!sitesOf.length) continue
-      list.push({ name, sites: sitesOf, order: Math.min(...[...sitesOfSub.values()].map((v) => v.order)) })
+      list.push({
+        name,
+        sites: sitesOf,
+        order: Math.min(...[...sitesOfSub.values()].map((v) => v.order))
+      })
     }
-    // 归一表里靠前的子分类排前面，表里没有的（站点自造的名字）按中文排到最后
     list.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, 'zh-CN'))
     if (list.length) buckets.push({ name: bucket, subs: list.map(({ name, sites: s }) => ({ name, sites: s })) })
   }
@@ -321,62 +491,472 @@ export async function listCategories(): Promise<CategoryBucket[]> {
   return [...known, ...rest]
 }
 
+interface RawCmsFetch {
+  ok: boolean
+  ms: number
+  list: Vod[]
+  total: number
+  pageCount: number
+  error?: string
+}
+
+async function fetchCmsPage(
+  site: Site,
+  typeIds: string[],
+  page: number,
+  limit: number,
+  extra?: CmsFilterParams,
+  timeoutOverride?: number
+): Promise<RawCmsFetch> {
+  const started = Date.now()
+  try {
+    const url = buildCmsBrowseUrl(site, 'detail', typeIds, page, extra)
+    const header = await resolveHeader(site, url)
+    const text = await fetchText(url, { header, timeout: timeoutOverride })
+    const ms = Date.now() - started
+    const payload = parseLooseJson<Record<string, unknown>>(text)
+    if (!isCmsOk(payload)) {
+      const msg = str(payload?.msg) || '接口返回异常'
+      return { ok: false, ms, list: [], total: 0, pageCount: 0, error: `接口返回异常：${msg}` }
+    }
+    const raw = asArray<Record<string, unknown>>(payload.list)
+    const list = raw.slice(0, limit).map((item) => cmsItemToVod(item, site))
+    const reportedTotal = Number(payload.total)
+    const total = Number.isFinite(reportedTotal) && reportedTotal >= 0 ? reportedTotal : list.length
+    const reportedPages = Number(payload.pagecount)
+    const pageCount =
+      Number.isFinite(reportedPages) && reportedPages > 0
+        ? reportedPages
+        : list.length
+          ? page + 1
+          : page
+    return { ok: true, ms, list, total, pageCount }
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, list: [], total: 0, pageCount: 0, error: (err as Error).message }
+  }
+}
+
+/**
+ * 实证判定一次带参数的请求是否真的在服务端生效。
+ * 绝不因为返回 HTTP 200 就当作支持：
+ *   1. 必须比基准页发生真实变化（total 不同或返回 vod_id 序列不同）；
+ *   2. 对 area / year / class / lang，若返回列表非空，还要求样本条目中至少一半实际匹配该条件
+ *      （仅当条目本身带该字段时校验，防止服务端随机返回无关内容或直接忽略参数）。
+ */
+function verifyServerParamEffect(
+  base: BaselineSnapshot,
+  probe: RawCmsFetch,
+  field: 'area' | 'year' | 'class' | 'lang' | 'byScore' | 'hours',
+  value: string
+): FieldSupportStatus {
+  if (!probe.ok) return 'unsupported'
+  const probeIds = probe.list.slice(0, 8).map((v) => v.vod_id)
+  const sameTotal = probe.total === base.total
+  const sameIds =
+    probeIds.length === base.ids.length && probeIds.every((id, i) => id === base.ids[i])
+
+  if (sameTotal && sameIds) {
+    // 极少数情况：基准页本身所有条目恰好已经 100% 符合该筛选值，此时无法反证，保守判为 unknown
+    return 'unsupported'
+  }
+
+  if (field === 'hours' || field === 'byScore') {
+    return 'supported'
+  }
+
+  // 如果过滤后返回 0 条且基准页本来有内容，说明服务端确实按条件缩小到了 0 条
+  if (!probe.list.length) {
+    return base.total > 0 || base.ids.length > 0 ? 'supported' : 'unknown'
+  }
+
+  const sample = probe.list.slice(0, 6)
+  let checked = 0
+  let matched = 0
+  for (const vod of sample) {
+    if (field === 'area') {
+      if (!vod.vod_area) continue
+      checked++
+      if (matchesArea(vod, value)) matched++
+    } else if (field === 'year') {
+      if (!vod.vod_year) continue
+      checked++
+      if (matchesYear(vod, value)) matched++
+    } else if (field === 'lang') {
+      if (!vod.vod_lang) continue
+      checked++
+      if (matchesLang(vod, value)) matched++
+    } else if (field === 'class') {
+      if (!vod.vod_class && !vod.type_name) continue
+      checked++
+      if (matchesGenre(vod, value)) matched++
+    }
+  }
+  if (checked === 0) return 'supported'
+  return matched / checked >= 0.5 ? 'supported' : 'unsupported'
+}
+
+async function getBaseline(site: Site, typeId: string): Promise<BaselineSnapshot | null> {
+  const key = `${site.key}::${typeId}`
+  const cached = baselineCache.get(key)
+  if (cached && Date.now() - cached.at < BASELINE_TTL) return cached
+  const res = await fetchCmsPage(site, [typeId], 1, 20, undefined, 8)
+  if (!res.ok) return null
+  const snap: BaselineSnapshot = {
+    at: Date.now(),
+    total: res.total,
+    ids: res.list.slice(0, 8).map((v) => v.vod_id)
+  }
+  baselineCache.set(key, snap)
+  return snap
+}
+
+/** 对单个 CMS 站点探测指定字段（或全部标准字段）的真实服务端能力 */
+async function probeSiteFields(
+  site: Site,
+  typeId: string,
+  targets: Array<'area' | 'year' | 'class' | 'lang' | 'byScore' | 'hours'>,
+  values?: Partial<Record<'area' | 'year' | 'class' | 'lang', string>>
+): Promise<SiteFilterCapability> {
+  const current = await getOrInitCapability(site)
+  if (!current.configFilterable || (site.type !== 3 && site.type !== 4) || site.unsupported) {
+    saveCapability(site, current)
+    return current
+  }
+
+  const base = await getBaseline(site, typeId)
+  if (!base) return current
+
+  const nextFields = { ...current.fields }
+  const probeValues = {
+    area: toServerAreaParam(values?.area || '香港'),
+    year: /^\d{4}$/.test(values?.year || '') ? (values?.year as string) : '2024',
+    class: values?.class || '剧情',
+    lang: values?.lang || '粤语'
+  }
+
+  await Promise.all(
+    targets.map(async (field) => {
+      let extra: CmsFilterParams
+      let checkVal = ''
+      if (field === 'area') {
+        extra = { area: probeValues.area }
+        checkVal = probeValues.area
+      } else if (field === 'year') {
+        extra = { year: probeValues.year }
+        checkVal = probeValues.year
+      } else if (field === 'class') {
+        extra = { vodClass: probeValues.class }
+        checkVal = probeValues.class
+      } else if (field === 'lang') {
+        extra = { lang: probeValues.lang }
+        checkVal = probeValues.lang
+      } else if (field === 'byScore') {
+        extra = { by: 'score' }
+        checkVal = 'score'
+      } else {
+        extra = { h: '168' }
+        checkVal = '168'
+      }
+      const res = await fetchCmsPage(site, [typeId], 1, 10, extra, 8)
+      nextFields[field] = verifyServerParamEffect(base, res, field, checkVal)
+    })
+  )
+
+  const allKnown =
+    nextFields.area !== 'unknown' &&
+    nextFields.year !== 'unknown' &&
+    nextFields.class !== 'unknown' &&
+    nextFields.lang !== 'unknown'
+  const updated: SiteFilterCapability = {
+    ...current,
+    probed: current.probed || allKnown || targets.length >= 4,
+    probedAt: Date.now(),
+    fields: nextFields
+  }
+  saveCapability(site, updated)
+  return updated
+}
+
+/** 读取当前所有站点的筛选能力画像（不主动发探测请求） */
+export async function getFilterCapabilities(): Promise<Record<string, SiteFilterCapability>> {
+  const sites = await getSites()
+  const out: Record<string, SiteFilterCapability> = {}
+  for (const site of sites) {
+    out[site.key] = await getOrInitCapability(site)
+  }
+  return out
+}
+
+/**
+ * 主动并发探测所有（或指定）启用 CMS 站点的真实服务端筛选能力。
+ * 并发上限 4，避免瞬时对站点发起过多请求。
+ */
+export async function probeFilterCapabilities(
+  siteKeys?: string[],
+  force = false
+): Promise<Record<string, SiteFilterCapability>> {
+  const sites = await getSites()
+  const targetSet = siteKeys?.length ? new Set(siteKeys) : null
+  const targets = sites.filter((s) => s.enabled && (!targetSet || targetSet.has(s.key)))
+
+  let cursor = 0
+  const concurrency = Math.min(4, Math.max(1, targets.length))
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const idx = cursor++
+      if (idx >= targets.length) return
+      const site = targets[idx]
+      const cap = await getOrInitCapability(site)
+      if (!force && cap.probed) {
+        saveCapability(site, cap)
+        continue
+      }
+      if (!cap.configFilterable || (site.type !== 3 && site.type !== 4) || site.unsupported) {
+        saveCapability(site, cap)
+        continue
+      }
+      const { classes } = await loadClasses(site)
+      const leaves = collectLeaves(classes)
+      const preferred =
+        leaves.find((l) => l.bucket === '电影' && l.sub === '动作') ??
+        leaves.find((l) => l.bucket === '电影') ??
+        leaves[0]
+      if (!preferred) continue
+      await probeSiteFields(site, preferred.id, ['area', 'year', 'class', 'lang', 'byScore', 'hours'])
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
+  return getFilterCapabilities()
+}
+
 function fail(site: Site, message: string, ms = 0): SiteSearchResult {
   return { siteKey: site.key, siteName: site.name, ok: false, ms, message, list: [] }
 }
 
 interface SitePage {
   result: SiteSearchResult
-  /** 站点自己报的总页数，拿不到时退回「这一页满不满」的猜测 */
   pageCount: number
+  capability: SiteFilterCapability
+}
+
+function activeFieldsOf(filter?: CategoryFilter): FilterField[] {
+  if (!filter) return []
+  const fields: FilterField[] = []
+  if (filter.area) fields.push('area')
+  if (filter.year) fields.push('year')
+  if (filter.genre) fields.push('class')
+  if (filter.lang) fields.push('lang')
+  return fields
 }
 
 async function browseSite(
   site: Site,
   typeIds: string[],
   page: number,
-  limit: number
+  limit: number,
+  filter?: CategoryFilter
 ): Promise<SitePage> {
   const started = Date.now()
-  try {
-    // ac=detail 会把 vod_play_url 一起带回来，详情页就不用再请求一次
-    const url = buildCmsBrowseUrl(site, 'detail', typeIds, page)
-    const text = await fetchText(url, { header: await resolveHeader(site, url) })
-    const ms = Date.now() - started
-    const payload = parseLooseJson(text)
-    if (!isCmsOk(payload)) {
-      const msg = str((payload as Record<string, unknown>)?.msg) || '接口返回异常'
-      return { result: fail(site, `接口返回异常：${msg}`, ms), pageCount: 0 }
+  const tid = typeIds[0] ?? ''
+  let cap = await getOrInitCapability(site)
+  const active = activeFieldsOf(filter)
+
+  // 无附加筛选：走最干净的原始请求（同时把第 1 页快照顺手留给后续实证比对）
+  if (!active.length && (!filter?.sort || filter.sort === 'default' || filter.sort !== 'score')) {
+    const res = await fetchCmsPage(site, typeIds, page, limit)
+    if (!res.ok) {
+      return {
+        result: fail(site, res.error ?? '接口返回异常', res.ms),
+        pageCount: 0,
+        capability: cap
+      }
     }
-    const body = payload as Record<string, unknown>
-    const raw = asArray<Record<string, unknown>>(body.list)
-    const list = raw.slice(0, limit).map((item) => cmsItemToVod(item, site))
-    // 多数采集站每页固定 20 条，和我们要的 limit 不一定一致，
-    // 所以页数优先读接口自己报的 pagecount，读不到才按「这一页满没满」猜
-    const reported = Number(body.pagecount)
-    const pageCount = Number.isFinite(reported) && reported > 0 ? reported : list.length ? page + 1 : page
-    if (!list.length) return { result: fail(site, '这个分类下没有返回内容', ms), pageCount }
+    if (page === 1 && tid) {
+      baselineCache.set(`${site.key}::${tid}`, {
+        at: Date.now(),
+        total: res.total,
+        ids: res.list.slice(0, 8).map((v) => v.vod_id)
+      })
+    }
+    if (!res.list.length) {
+      return {
+        result: fail(site, '这个分类下没有返回内容', res.ms),
+        pageCount: res.pageCount,
+        capability: cap
+      }
+    }
     return {
       result: {
         siteKey: site.key,
         siteName: site.name,
         ok: true,
-        ms,
-        message: `返回 ${list.length} 条`,
-        list
+        ms: res.ms,
+        message: `返回 ${res.list.length} 条`,
+        list: res.list,
+        filterMode: 'none'
       },
-      pageCount
+      pageCount: res.pageCount,
+      capability: cap
     }
-  } catch (err) {
-    return { result: fail(site, (err as Error).message, Date.now() - started), pageCount: 0 }
+  }
+
+  // 有活跃筛选条件时：对尚未探测的涉及字段做按需实证（仅探本次用到的字段，绝不盲传）
+  const needProbe: Array<'area' | 'year' | 'class' | 'lang' | 'byScore'> = []
+  if (cap.configFilterable && (site.type === 3 || site.type === 4) && !site.unsupported && tid) {
+    if (filter?.area && cap.fields.area === 'unknown') needProbe.push('area')
+    if (filter?.year && /^\d{4}$/.test(filter.year) && cap.fields.year === 'unknown') needProbe.push('year')
+    if (filter?.genre && cap.fields.class === 'unknown') needProbe.push('class')
+    if (filter?.lang && cap.fields.lang === 'unknown') needProbe.push('lang')
+    if (filter?.sort === 'score' && cap.fields.byScore === 'unknown') needProbe.push('byScore')
+  }
+  if (needProbe.length && tid) {
+    cap = await probeSiteFields(site, tid, needProbe, {
+      area: filter?.area,
+      year: filter?.year,
+      class: filter?.genre,
+      lang: filter?.lang
+    })
+  }
+
+  const extra: CmsFilterParams = {}
+  const serverApplied: FilterField[] = []
+  const localApplied: FilterField[] = []
+
+  if (filter?.area) {
+    if (cap.fields.area === 'supported') {
+      extra.area = toServerAreaParam(filter.area)
+      serverApplied.push('area')
+    } else {
+      localApplied.push('area')
+    }
+  }
+
+  if (filter?.year) {
+    // 标准 CMS 服务端 year 参数仅接受具体 4 位年份；区间（如 2010-2019 / 更早）诚实走本地筛选
+    if (/^\d{4}$/.test(filter.year) && cap.fields.year === 'supported') {
+      extra.year = filter.year
+      serverApplied.push('year')
+    } else {
+      localApplied.push('year')
+    }
+  }
+
+  if (filter?.genre) {
+    if (cap.fields.class === 'supported') {
+      extra.vodClass = filter.genre
+      serverApplied.push('class')
+    } else {
+      localApplied.push('class')
+    }
+  }
+
+  if (filter?.lang) {
+    if (cap.fields.lang === 'supported') {
+      extra.lang = filter.lang
+      serverApplied.push('lang')
+    } else {
+      localApplied.push('lang')
+    }
+  }
+
+  if (filter?.sort === 'score') {
+    if (cap.fields.byScore === 'supported') {
+      extra.by = 'score'
+      serverApplied.push('sort')
+    } else {
+      localApplied.push('sort')
+    }
+  }
+
+  // 「仅看全库筛选源」模式：若该源对当前筛选维度一个都不支持服务端筛选，直接跳过
+  const hasContentFilter = active.length > 0
+  if (filter?.serverOnly && hasContentFilter && serverApplied.length === 0) {
+    return {
+      result: {
+        siteKey: site.key,
+        siteName: site.name,
+        ok: true,
+        ms: Date.now() - started,
+        message: '不支持当前服务端筛选（已跳过）',
+        list: [],
+        filterMode: 'skipped',
+        serverApplied: [],
+        localApplied,
+        filterNote: cap.reason ?? '服务端不支持当前筛选条件'
+      },
+      pageCount: 0,
+      capability: cap
+    }
+  }
+
+  const res = await fetchCmsPage(site, typeIds, page, limit, extra)
+  if (!res.ok) {
+    return {
+      result: {
+        ...fail(site, res.error ?? '接口返回异常', res.ms),
+        filterMode: serverApplied.length ? (localApplied.length ? 'partial' : 'server') : 'local',
+        serverApplied,
+        localApplied
+      },
+      pageCount: 0,
+      capability: cap
+    }
+  }
+
+  // 对未由服务端完成的条件，诚实地在本地对本页已返回结果做过滤
+  const localFilter: Pick<CategoryFilter, 'area' | 'year' | 'genre' | 'lang'> = {
+    area: localApplied.includes('area') ? filter?.area : undefined,
+    year: localApplied.includes('year') ? filter?.year : undefined,
+    genre: localApplied.includes('class') ? filter?.genre : undefined,
+    lang: localApplied.includes('lang') ? filter?.lang : undefined
+  }
+  const filteredList =
+    localFilter.area || localFilter.year || localFilter.genre || localFilter.lang
+      ? res.list.filter((vod) => matchesVodFilter(vod, localFilter))
+      : res.list
+
+  const filterMode: SiteFilterMode =
+    !serverApplied.length && !localApplied.length
+      ? 'none'
+      : serverApplied.length && !localApplied.length
+        ? 'server'
+        : serverApplied.length && localApplied.length
+          ? 'partial'
+          : 'local'
+
+  const filterNote =
+    filterMode === 'server'
+      ? '服务端全库筛选'
+      : filterMode === 'partial'
+        ? '部分条件走服务端，其余仅过滤已加载结果'
+        : filterMode === 'local'
+          ? cap.reason ?? '仅对已加载结果本地筛选'
+          : undefined
+
+  return {
+    result: {
+      siteKey: site.key,
+      siteName: site.name,
+      ok: true,
+      ms: res.ms,
+      message: filteredList.length
+        ? `返回 ${filteredList.length} 条`
+        : res.list.length
+          ? `本页 ${res.list.length} 条中没有命中本地筛选`
+          : '该筛选条件下没有匹配内容',
+      list: filteredList,
+      filterMode,
+      serverApplied,
+      localApplied,
+      filterNote
+    },
+    pageCount: res.pageCount,
+    capability: cap
   }
 }
 
-/**
- * 把同一个站点上多个子分类的结果交替穿插成一条列表。
- * 直接首尾相接的话，第一屏会全是某个子分类的片子；交替取能让第一屏就有各种类型。
- * 顺带按 vod_id 去重（同一个片子在站点的多个分类下都可能出现）。
- */
 function interleave(lists: Vod[][]): Vod[] {
   const out: Vod[] = []
   const seen = new Set<string>()
@@ -393,10 +973,15 @@ function interleave(lists: Vod[][]): Vod[] {
 }
 
 /**
- * 打开某个大类（可选某个子分类）的一页。
- * `sub` 传空串表示「全部」，这时会把该大类下**每个**子分类都查一遍再合并。
+ * 打开某个大类（可选子分类 + 多维筛选）的一页。
  */
-export async function browseCategory(bucket: string, sub = '', page = 1): Promise<CategoryPage> {
+export async function browseCategory(
+  bucket: string,
+  sub = '',
+  page = 1,
+  filter?: CategoryFilter
+): Promise<CategoryPage> {
+  const myToken = page <= 1 ? ++browseToken : browseToken
   const categories = await listCategories()
   const target = categories.find((c) => c.name === bucket)
   if (!target) throw new Error(`没有找到「${bucket}」这个分类`)
@@ -408,9 +993,6 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   const all = await getSites()
   const byKey = new Map(all.map((s) => [s.key, s]))
 
-  // 一个子分类一个请求。**不能把多个叶子 id 塞进同一次请求**：重复的 t 参数
-  // 服务端只认最后一个（实测 t=6&t=7 的 total 等于 t=7，返回的也全是喜剧片），
-  // 所以「全部」只能分开查、拿回结果以后自己合并。
   interface Job {
     siteKey: string
     siteName: string
@@ -420,55 +1002,102 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
   const jobs: Job[] = []
   for (const s of picked) {
     for (const entry of s.sites) {
+      if (filter?.siteKey && entry.siteKey !== filter.siteKey) continue
       const site = byKey.get(entry.siteKey)
       if (site) jobs.push({ siteKey: entry.siteKey, siteName: entry.siteName, site, ids: entry.typeIds })
     }
   }
 
+  if (!jobs.length) {
+    return {
+      page,
+      pageCount: page,
+      bucket,
+      sub,
+      results: [],
+      filters: filter,
+      capabilities: await getFilterCapabilities(),
+      filterSummary: {
+        serverSites: [],
+        partialSites: [],
+        localSites: [],
+        skippedSites: [],
+        activeFields: activeFieldsOf(filter)
+      }
+    }
+  }
+
   const settings = await getSettings()
   const concurrency = Math.max(1, Math.min(32, settings.concurrency ?? 8))
-  const pages: SitePage[] = new Array(jobs.length)
+  const pages: Array<SitePage | undefined> = new Array(jobs.length)
   let cursor = 0
   const worker = async (): Promise<void> => {
     for (;;) {
+      if (page <= 1 && myToken !== browseToken) return
       const index = cursor++
       if (index >= jobs.length) return
       const job = jobs[index]
-      pages[index] = await browseSite(job.site, job.ids, page, limit)
+      pages[index] = await browseSite(job.site, job.ids, page, limit, filter)
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, () => worker()))
 
-  // 按站点归拢，同一站点的多个子分类合并成一条结果（界面上一站一个 chip）
   const perSite = new Map<string, { siteName: string; results: SiteSearchResult[] }>()
+  const capabilities: Record<string, SiteFilterCapability> = {}
+
   for (let i = 0; i < jobs.length; i++) {
+    const p = pages[i]
+    if (!p) continue
+    capabilities[jobs[i].siteKey] = p.capability
     const slot = perSite.get(jobs[i].siteKey) ?? { siteName: jobs[i].siteName, results: [] }
-    slot.results.push(pages[i].result)
+    slot.results.push(p.result)
     perSite.set(jobs[i].siteKey, slot)
   }
 
   const results: SiteSearchResult[] = []
-  // 一个站点能翻多深，取决于它**最浅**的那个子分类——只有每个子分类都还有第 N 页，
-  // 合并出来的第 N 页才是完整的
   const siteDepth: number[] = []
+  const serverSites: string[] = []
+  const partialSites: string[] = []
+  const localSites: string[] = []
+  const skippedSites: string[] = []
+  const hasFilter = activeFieldsOf(filter).length > 0 || filter?.sort === 'score'
+
   for (const [siteKey, slot] of perSite) {
     const ok = slot.results.filter((r) => r.ok)
+    const sampleMeta = slot.results[0]
+    const mode = sampleMeta?.filterMode ?? 'none'
+    if (hasFilter) {
+      if (mode === 'server') serverSites.push(slot.siteName)
+      else if (mode === 'partial') partialSites.push(slot.siteName)
+      else if (mode === 'local') localSites.push(slot.siteName)
+      else if (mode === 'skipped') skippedSites.push(slot.siteName)
+    }
+
     const list = interleave(ok.map((r) => r.list)).slice(0, limit)
     if (!list.length) {
-      results.push(
-        slot.results.find((r) => !r.ok) ?? {
+      const failed = slot.results.find((r) => !r.ok)
+      if (failed) {
+        results.push(failed)
+      } else {
+        // 有筛选条件但 0 命中不是站点挂了，保持 ok:true 并保留清晰文案和 filterMode
+        results.push({
           siteKey,
           siteName: slot.siteName,
-          ok: false,
-          ms: 0,
-          message: '这个分类下没有返回内容',
-          list: []
-        }
-      )
+          ok: hasFilter,
+          ms: Math.max(0, ...slot.results.map((r) => r.ms)),
+          message: sampleMeta?.message ?? '这个分类下没有返回内容',
+          list: [],
+          filterMode: mode,
+          serverApplied: sampleMeta?.serverApplied,
+          localApplied: sampleMeta?.localApplied,
+          filterNote: sampleMeta?.filterNote
+        })
+      }
       continue
     }
+
     const depths = jobs
-      .map((job, i) => (job.siteKey === siteKey ? pages[i].pageCount : 0))
+      .map((job, i) => (job.siteKey === siteKey ? (pages[i]?.pageCount ?? 0) : 0))
       .filter((n) => n > 0)
     if (depths.length) siteDepth.push(Math.min(...depths))
     results.push({
@@ -477,11 +1106,29 @@ export async function browseCategory(bucket: string, sub = '', page = 1): Promis
       ok: true,
       ms: Math.max(...slot.results.map((r) => r.ms)),
       message: `返回 ${list.length} 条`,
-      list
+      list,
+      filterMode: mode,
+      serverApplied: sampleMeta?.serverApplied,
+      localApplied: sampleMeta?.localApplied,
+      filterNote: sampleMeta?.filterNote
     })
   }
 
-  // 各站点能翻到的深度不一样，取最深的那个，界面上至少能一直翻到某一站到底
   const pageCount = Math.max(page, ...siteDepth)
-  return { page, pageCount, bucket, sub, results }
+  return {
+    page,
+    pageCount,
+    bucket,
+    sub,
+    results,
+    filters: filter,
+    capabilities,
+    filterSummary: {
+      serverSites,
+      partialSites,
+      localSites,
+      skippedSites,
+      activeFields: activeFieldsOf(filter)
+    }
+  }
 }

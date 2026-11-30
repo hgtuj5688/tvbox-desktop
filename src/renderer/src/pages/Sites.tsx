@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Site, SiteType } from '@shared/types'
 import { SITE_TYPE_LABEL, SITE_TYPE_TAG } from '@shared/siteLabels'
 import { Switch } from '@/components/Switch'
@@ -10,6 +10,9 @@ const TYPE_ORDER: SiteType[] = [3, 4, 1, 0, 2]
 
 export function Sites(): JSX.Element {
   const sites = useApp((s) => s.sites)
+  const capabilities = useApp((s) => s.capabilities)
+  const probingCapabilities = useApp((s) => s.probingCapabilities)
+  const probeCapabilities = useApp((s) => s.probeCapabilities)
   const setSiteEnabled = useApp((s) => s.setSiteEnabled)
   const setSitesEnabled = useApp((s) => s.setSitesEnabled)
   const refreshSites = useApp((s) => s.refreshSites)
@@ -21,6 +24,17 @@ export function Sites(): JSX.Element {
   const [onlyEnabled, setOnlyEnabled] = useState(false)
   const [testing, setTesting] = useState<Record<string, boolean>>({})
   const [health, setHealth] = useState<Record<string, { ok: boolean; text: string }>>({})
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const cancelledRef = useRef(false)
+  const unmountedRef = useRef(false)
+
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => {
+      unmountedRef.current = true
+      cancelledRef.current = true
+    }
+  }, [])
 
   const sourceNames = useMemo(
     () => Array.from(new Set(sites.map((s) => s.sourceName))).sort(),
@@ -49,27 +63,57 @@ export function Sites(): JSX.Element {
   }, [sites, kw, typeFilter, sourceFilter, onlyEnabled])
 
   async function test(site: Site): Promise<void> {
+    if (unmountedRef.current) return
     setTesting((t) => ({ ...t, [site.key]: true }))
     try {
       const result = await window.api.sites.test(site.key)
+      if (unmountedRef.current) return
       setHealth((h) => ({
         ...h,
         [site.key]: { ok: result.ok, text: result.ok ? `${result.ms}ms · ${result.message}` : result.message }
       }))
       if (!result.ok) notify(`${site.name}：${result.message}`, 'warn')
     } finally {
-      setTesting((t) => {
-        const next = { ...t }
-        delete next[site.key]
-        return next
-      })
+      if (!unmountedRef.current) {
+        setTesting((t) => {
+          const next = { ...t }
+          delete next[site.key]
+          return next
+        })
+      }
     }
   }
 
   async function testAllVisible(): Promise<void> {
     const targets = filtered.filter((s) => !s.unsupported && s.enabled)
-    for (const site of targets) await test(site)
-    notify(`已测试 ${targets.length} 个站点`, 'success')
+    cancelledRef.current = false
+    let cursor = 0
+    let done = 0
+    setProgress({ done: 0, total: targets.length })
+    const worker = async (): Promise<void> => {
+      while (!cancelledRef.current && !unmountedRef.current) {
+        const index = cursor++
+        if (index >= targets.length) return
+        await test(targets[index])
+        done++
+        if (!unmountedRef.current) setProgress({ done, total: targets.length })
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()))
+    } catch (err) {
+      cancelledRef.current = true
+      throw err
+    } finally {
+      if (!unmountedRef.current) setProgress(null)
+    }
+    if (unmountedRef.current) return
+    const cancelled = cancelledRef.current
+    if (cancelled) {
+      notify(`已取消测试，完成 ${done}/${targets.length} 个站点`, 'warn')
+    } else {
+      notify(`已测试 ${targets.length} 个站点`, 'success')
+    }
   }
 
   const enabledKeys = filtered.filter((s) => s.enabled).map((s) => s.key)
@@ -106,9 +150,36 @@ export function Sites(): JSX.Element {
           <button type="button" className="btn btn-sm" onClick={() => void refreshSites()}>
             <Icon name="refresh" size={14} /> 刷新列表
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void testAllVisible()}>
-            <Icon name="check" size={14} /> 测试当前列表
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={probingCapabilities}
+            onClick={() => void probeCapabilities(undefined, true)}
+            title="向各启用源实测 area / year / class / lang / sort 是否真正改变服务端返回结果"
+          >
+            {probingCapabilities ? <span className="spin" /> : <Icon name="filter" size={14} />}{' '}
+            检测筛选能力
           </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={progress !== null}
+            onClick={() => void testAllVisible()}
+          >
+            {progress ? <span className="spin" /> : <Icon name="check" size={14} />}{' '}
+            {progress ? `测试中 ${progress.done}/${progress.total}` : '测试当前列表'}
+          </button>
+          {progress ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                cancelledRef.current = true
+              }}
+            >
+              取消
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm"
@@ -179,6 +250,16 @@ export function Sites(): JSX.Element {
         <div className="list">
           {filtered.map((site) => {
             const h = health[site.key]
+            const cap = capabilities[site.key]
+            const supportedFields = cap
+              ? [
+                  cap.fields.area === 'supported' ? '地区' : '',
+                  cap.fields.year === 'supported' ? '年份' : '',
+                  cap.fields.class === 'supported' ? '题材' : '',
+                  cap.fields.lang === 'supported' ? '语言' : '',
+                  cap.fields.byScore === 'supported' ? '评分' : ''
+                ].filter(Boolean)
+              : []
             return (
               <div className="list-row" key={site.key}>
                 <Switch
@@ -195,6 +276,28 @@ export function Sites(): JSX.Element {
                     {site.searchable ? <span className="tag tag-outline">可搜索</span> : null}
                     {!site.searchable && !site.unsupported ? (
                       <span className="tag tag-outline">仅浏览</span>
+                    ) : null}
+                    {!site.unsupported ? (
+                      !site.filterable ? (
+                        <span className="tag tag-outline" title="配置中 filterable=0，仅支持本地过滤已加载结果">
+                          filterable=0
+                        </span>
+                      ) : supportedFields.length ? (
+                        <span
+                          className="tag tag-success"
+                          title={`经实测，服务端真正支持按 ${supportedFields.join(' / ')} 全库筛选`}
+                        >
+                          服务端筛选：{supportedFields.join('/')}
+                        </span>
+                      ) : cap?.probed ? (
+                        <span className="tag tag-outline" title={cap.reason ?? '服务端忽略筛选参数，仅支持过滤已加载结果'}>
+                          仅本地筛选
+                        </span>
+                      ) : (
+                        <span className="tag tag-outline" title="配置允许筛选，尚未实测服务端参数支持情况">
+                          可筛选（待测）
+                        </span>
+                      )
                     ) : null}
                   </div>
                   <div className="list-row-sub">

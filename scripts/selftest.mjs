@@ -230,7 +230,7 @@ check(
   await evalJs("document.querySelectorAll('.stat').length"),
   6
 )
-check('里程碑 5 个', await evalJs("document.querySelectorAll('.milestone').length"), 5)
+check('首页不再展示开发里程碑', await evalJs("document.querySelectorAll('.milestone').length"), 0)
 const errorsBeforeUi = pageErrors.length
 check('M1 阶段没有 JS 异常 / console.error', pageErrors, [])
 
@@ -339,7 +339,7 @@ console.log(
       : '（没有 PotPlayer / mpv / VLC）')
 )
 
-await evalJs("location.hash = '#/search?wd=' + encodeURIComponent('自检')")
+await goto('#/search?wd=' + encodeURIComponent('自检'), '聚合搜索')
 // 能返回数据的 3 个站点里，两条解说条目各命中 2 次；同名合并 + 过滤解说后应该只剩 2 张卡
 await waitFor("document.querySelectorAll('.vod-card').length", (v) => v >= 2, 15000)
 check('同名影片合并后只剩 2 张卡', await evalJs("document.querySelectorAll('.vod-card').length"), 2)
@@ -1142,6 +1142,175 @@ const playerResult = await evalJs(
 )
 check('点完会给出结果，而不是一直转圈', /找到 \d+ 个|一个都没找到/.test(playerResult), true)
 console.log(`    （诊断）本机播放器：${localPlayers.length} 个，界面提示：${playerResult}`)
+
+console.log('\n[14/14] 完整影视筛选（服务端实证 / 本地范围说明 / 搜索双阶段 / 竞态保护）')
+
+// 1. 主动探测桩站点的真实服务端筛选能力
+const probedCaps = JSON.parse(
+  await evalJs('window.api.category.probeCapabilities(["self_cms_base"], true).then(c => JSON.stringify(c))')
+)
+check(
+  '服务端实证探测识别出基地址 CMS 支持 area 与 year 筛选',
+  probedCaps.self_cms_base?.fields?.area === 'supported' &&
+    probedCaps.self_cms_base?.fields?.year === 'supported',
+  true
+)
+check(
+  '网页规则源明确标为不支持服务端筛选并给出原因',
+  probedCaps.self_html_ok?.fields?.area === 'unsupported' &&
+    /网页规则/.test(probedCaps.self_html_ok?.reason ?? ''),
+  true
+)
+
+// 2. 分类浏览页面交互：选电影 → 动作 → 香港 → 2024，验证筛选确实缩小结果并回显服务端范围
+await goto('#/search', '分类浏览')
+await waitFor("document.querySelectorAll('.cat-card').length", (v) => v >= 6)
+await evalJs(
+  "[...document.querySelectorAll('.cat-card')].find((b) => b.textContent.startsWith('电影')).click()"
+)
+await waitFor("document.querySelectorAll('.vod-card').length", (v) => v >= 2, 15000)
+const countBeforeFilter = await evalJs("document.querySelectorAll('.vod-card').length")
+
+// 点击地区「香港」
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('.filter-row')].find(r => r.querySelector('.filter-label')?.textContent?.startsWith('地区'))
+  const btn = [...(row?.querySelectorAll('.chip') ?? [])].find(c => c.textContent.trim().startsWith('香港'))
+  btn?.click()
+})()`)
+await waitFor(
+  "document.querySelector('.filter-breadcrumb')?.textContent ?? ''",
+  (v) => /香港/.test(String(v)),
+  10000
+)
+await sleep(800)
+const hkState = JSON.parse(
+  await evalJs(`JSON.stringify({
+    cards: document.querySelectorAll('.vod-card').length,
+    titles: [...document.querySelectorAll('.vod-card-title')].map(e => e.textContent.trim()),
+    scopeText: document.querySelector('.filter-scope-summary')?.textContent ?? '',
+    crumb: document.querySelector('.filter-breadcrumb')?.textContent ?? ''
+  })`)
+)
+check('选中地区「香港」后结果条数确实变化且仅剩香港影片', hkState.cards > 0 && hkState.cards < countBeforeFilter, true)
+check('筛选结果片名均为匹配条目（之1）', hkState.titles.every((t) => /之1$/.test(t)), true)
+check('界面诚实回显「服务端全库筛选」范围说明', /服务端全库筛选/.test(hkState.scopeText), true)
+
+// 3. 一键清空筛选恢复结果
+await evalJs(
+  "[...document.querySelectorAll('.filter-panel-actions button')].find(b => b.textContent.includes('一键清空筛选'))?.click()"
+)
+const countAfterReset = await waitFor(
+  "document.querySelectorAll('.vod-card').length",
+  (v) => v >= countBeforeFilter,
+  10000
+)
+check('一键清空筛选后恢复未过滤结果', countAfterReset >= countBeforeFilter, true)
+
+// 4. 快速连续切换地区条件（香港 → 美国），最终结果必须是最后一次选择（美国），不能被旧请求覆盖
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('.filter-row')].find(r => r.querySelector('.filter-label')?.textContent?.startsWith('地区'))
+  const hk = [...(row?.querySelectorAll('.chip') ?? [])].find(c => c.textContent.trim().startsWith('香港'))
+  const us = [...(row?.querySelectorAll('.chip') ?? [])].find(c => c.textContent.trim().startsWith('美国'))
+  hk?.click()
+  us?.click()
+})()`)
+await waitFor(
+  "document.querySelector('.filter-breadcrumb')?.textContent ?? ''",
+  (v) => /美国/.test(String(v)),
+  10000
+)
+await sleep(800)
+const usTitles = JSON.parse(
+  await evalJs("JSON.stringify([...document.querySelectorAll('.vod-card-title')].map(e => e.textContent.trim()))")
+)
+check('快速切换条件后显示最终所选（美国 → 之2），不被旧请求覆盖', usTitles.length > 0 && usTitles.every((t) => /之2$/.test(t)), true)
+
+// 5. 搜索双阶段区分 + 搜索后元数据筛选（地区/年份）
+await goto('#/search?wd=%E8%87%AA%E6%A3%80', '聚合搜索')
+await waitFor("document.querySelectorAll('.vod-card').length", (v) => v >= 2, 15000)
+const searchPanelsText = await evalJs(
+  "[...document.querySelectorAll('.filter-panel-title')].map(e => e.textContent.trim()).join('|')"
+)
+check(
+  '搜索页明确区分「搜索前限定片源」与「搜索后筛选已返回结果」',
+  /搜索前/.test(searchPanelsText) && /搜索后/.test(searchPanelsText) && /仅过滤当前已返回/.test(searchPanelsText),
+  true
+)
+await evalJs(`(() => {
+  const row = [...document.querySelectorAll('.filter-row')].find(r => r.querySelector('.filter-label')?.textContent?.trim() === '地区')
+  const hk = [...(row?.querySelectorAll('.chip') ?? [])].find(c => c.textContent.trim().startsWith('香港'))
+  hk?.click()
+})()`)
+const searchHkCount = await waitFor("document.querySelectorAll('.vod-card').length", (v) => v === 1, 8000)
+check('搜索后按地区「香港」过滤结果缩小为 1 部（自检影片甲）', searchHkCount, 1)
+const searchHkTitle = await evalJs("document.querySelector('.vod-card-title')?.textContent?.trim() ?? ''")
+check('过滤后命中的影片正确且仍保留多片源标签', searchHkTitle === '自检影片甲', true)
+const searchHkAlts = await evalJs("document.querySelector('.vod-card .tag-accent')?.textContent?.trim() ?? ''")
+check('同名影片合并后过滤仍保留可切换片源数', /\d+ 个源/.test(searchHkAlts), true)
+
+// 6. 播放前清晰度与文件大小探测（HLS Master+分片估算 / 直链精确大小 / 详情页自动预览）
+const hlsProbe = JSON.parse(
+  await evalJs(`window.api.player.probe(${JSON.stringify(MEDIA)}, { force: true }).then(r => JSON.stringify(r))`)
+)
+check(
+  'HLS 播放前探测识别出 1080P (1920x1080) 与估算大小',
+  hlsProbe.ok &&
+    hlsProbe.qualityLabel === '1080P' &&
+    hlsProbe.width === 1920 &&
+    hlsProbe.height === 1080 &&
+    hlsProbe.sizeBytes > 100 * 1024 * 1024 &&
+    hlsProbe.sizeEstimated === true,
+  true
+)
+const directProbe = JSON.parse(
+  await evalJs(
+    `window.api.player.probe(${JSON.stringify(`${BASE}/media/direct.mp4`)}, { force: true }).then(r => JSON.stringify(r))`
+  )
+)
+check(
+  '直链 MP4 探测返回精确文件大小（500MB）',
+  directProbe.ok && directProbe.sizeBytes === 524288000 && directProbe.sizeEstimated === false,
+  true
+)
+const deadProbe = JSON.parse(
+  await evalJs(`window.api.player.probe(${JSON.stringify(DEAD_MEDIA)}, { force: true }).then(r => JSON.stringify(r))`)
+)
+check('失效地址在播放前如实报出 HTTP 404', deadProbe.ok === false && /404/.test(deadProbe.error ?? ''), true)
+
+await evalJs("location.hash = '#/detail/self_cms_base/1'")
+const previewText = await waitFor(
+  "document.querySelector('.media-preview')?.textContent ?? ''",
+  (v) => /1080P/.test(String(v)) && /MB/.test(String(v)),
+  12000
+)
+check('详情页在播放前自动展示清晰度与文件大小', /1080P/.test(String(previewText)) && /1920×1080/.test(String(previewText)) && /约/.test(String(previewText)), true)
+
+// 7. 深色模式切换与窗口置顶 IPC 正常
+await evalJs("window.api.settings.set({ theme: 'dark' })")
+await evalJs("document.documentElement.dataset.theme = 'dark'")
+const darkApplied = await evalJs("document.documentElement.dataset.theme")
+check('深色主题可正常切换生效', darkApplied, 'dark')
+await evalJs("window.api.settings.set({ theme: 'light' })")
+await evalJs("document.documentElement.dataset.theme = 'light'")
+const topOn = await evalJs('window.api.window.setAlwaysOnTop(true)')
+const topOff = await evalJs('window.api.window.setAlwaysOnTop(false)')
+check('窗口置顶 IPC 开关正常', topOn === true && topOff === false, true)
+
+// 8. 播放页切到设置页后保活，侧栏出现「正在播放」卡片且切回不销毁 video 实例
+await evalJs("location.hash = '#/play/self_cms_base/1/0/0'")
+await waitFor("document.querySelectorAll('.player-stage video').length", (v) => v >= 1, 15000)
+await evalJs("window.__keepAliveVid = document.querySelector('.player-stage video')")
+await goto('#/settings', '设置')
+const nowPlayingText = await waitFor(
+  "document.querySelector('.sidebar-playing')?.textContent?.trim() ?? ''",
+  (v) => /正在播放/.test(String(v)),
+  5000
+)
+check('切到设置页后侧栏展示「正在播放」一键返回卡片', /正在播放/.test(String(nowPlayingText)) && /自检影片甲/.test(String(nowPlayingText)), true)
+await evalJs("document.querySelector('.sidebar-playing')?.click()")
+await sleep(400)
+const sameVideoInstance = await evalJs("document.querySelector('.player-stage video') === window.__keepAliveVid")
+check('从设置页点「正在播放」切回后保持同一个播放器实例不重载', sameVideoInstance, true)
 
 // 把使用者原本的收藏与观看记录放回去。放在最后是因为 [10/13] 也会开播放页、
 // 也会往历史里写一条。

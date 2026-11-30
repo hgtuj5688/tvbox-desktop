@@ -6,6 +6,8 @@ directories:
   output: release
   buildResources: build
 
+afterPack: scripts/after-pack.cjs
+
 # 只打包构建产物，源码与开发依赖不进安装包
 files:
   - out/**/*

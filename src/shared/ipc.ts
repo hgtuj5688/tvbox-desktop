@@ -2,6 +2,8 @@
 export const IPC = {
   appInfo: 'app:info',
   openExternal: 'app:open-external',
+  windowSetTop: 'window:set-top',
+  windowGetTop: 'window:get-top',
 
   settingsGet: 'settings:get',
   settingsSet: 'settings:set',
@@ -30,6 +32,9 @@ export const IPC = {
 
   categoryList: 'category:list',
   categoryBrowse: 'category:browse',
+  categoryCancel: 'category:cancel',
+  categoryCapabilities: 'category:capabilities',
+  categoryProbeCapabilities: 'category:probe-capabilities',
 
   liveLoad: 'live:load',
   liveResolve: 'live:resolve',
@@ -49,6 +54,8 @@ export const IPC = {
 
   playerDetect: 'player:detect',
   playerOpen: 'player:open',
+  mediaProbe: 'media:probe',
+  mediaProbeBatch: 'media:probe-batch',
 
   parseList: 'parse:list',
   parseResolve: 'parse:resolve',

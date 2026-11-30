@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio'
 import type { SearchOptions, SearchResponse, Site, SiteSearchResult, Vod } from '@shared/types'
+import { cleanToken, parseScore } from '@shared/filterMeta'
 import { asArray, buildCmsUrl, isCmsOk } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { absolutize, extract } from './htmlRules'
@@ -22,17 +23,25 @@ function fail(site: Site, message: string, ms = 0): SiteSearchResult {
 /** 把苹果CMS 返回的一条记录归一化成 Vod */
 export function cmsItemToVod(raw: Record<string, unknown>, site: Site): Vod {
   const s = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim())
+  const primaryScore = parseScore(s(raw.vod_score ?? raw.score))
+  const doubanScore = parseScore(s(raw.vod_douban_score))
+  const bestScore = primaryScore ?? doubanScore
+  const hitsRaw = Number(raw.vod_hits ?? raw.hits)
   return {
     vod_id: s(raw.vod_id ?? raw.id),
     vod_name: s(raw.vod_name ?? raw.name),
     vod_pic: absolutize(s(raw.vod_pic ?? raw.pic), site.api),
     vod_remarks: s(raw.vod_remarks ?? raw.remarks),
-    vod_year: s(raw.vod_year ?? raw.year),
-    vod_area: s(raw.vod_area ?? raw.area),
+    vod_year: cleanToken(s(raw.vod_year ?? raw.year)),
+    vod_area: cleanToken(s(raw.vod_area ?? raw.area)),
+    vod_lang: cleanToken(s(raw.vod_lang ?? raw.lang)) || undefined,
+    vod_class: cleanToken(s(raw.vod_class)) || undefined,
+    vod_time: s(raw.vod_time ?? raw.time) || undefined,
+    vod_hits: Number.isFinite(hitsRaw) && hitsRaw > 0 ? hitsRaw : undefined,
     vod_actor: s(raw.vod_actor ?? raw.actor),
     vod_director: s(raw.vod_director ?? raw.director),
-    type_name: s(raw.type_name ?? raw.class),
-    vod_score: s(raw.vod_score ?? raw.score),
+    type_name: cleanToken(s(raw.type_name ?? raw.class)),
+    vod_score: bestScore !== null ? bestScore.toFixed(1) : '',
     siteKey: site.key,
     siteName: site.name,
     sourceId: site.sourceId

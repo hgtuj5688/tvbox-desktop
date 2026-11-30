@@ -1,11 +1,19 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
+import type { AiFrame, AiSummaryInput, AppInfo, CategoryFilter, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
 import { getVodDetail } from './services/detail'
 import { summarizeEpisode, summarizeEpisodeVisual } from './services/ai'
-import { browseCategory, clearCategoryCache, listCategories } from './services/category'
+import {
+  browseCategory,
+  cancelBrowse,
+  clearCategoryCache,
+  getFilterCapabilities,
+  listCategories,
+  probeFilterCapabilities
+} from './services/category'
+import { matchHeaderRules } from './services/http'
 import { clearHomeCache, listHomeSections } from './services/home'
 import { clearLiveCache, loadLive } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
@@ -21,6 +29,8 @@ import {
 } from './services/library'
 import { ensureReachableProxy } from './services/proxy'
 import { detectPlayers, openInPlayer } from './services/player'
+import { probeMedia, probeMediaBatch } from './services/mediaProbe'
+import type { MediaProbeOptions } from './services/mediaProbe'
 import {
   addParse,
   listParses,
@@ -36,6 +46,7 @@ import { getSites, setSiteEnabled, setSitesEnabled, testSite } from './services/
 import { addPreset, ensureBundledSources, listPresets } from './services/presets'
 import {
   addSource,
+  getCachedHeaderRules,
   hydrate,
   listSources,
   removeSource,
@@ -85,15 +96,19 @@ redirectUserData()
 let mainWindow: BrowserWindow | null = null
 
 async function createWindow(): Promise<void> {
-  const saved = (await getSettings()).window
+  const settings = await getSettings()
+  const saved = settings.window
+  const themeMode = settings.theme ?? 'light'
+  nativeTheme.themeSource = themeMode
+  const isDark = themeMode === 'dark' || (themeMode === 'system' && nativeTheme.shouldUseDarkColors)
   mainWindow = new BrowserWindow({
     width: saved.width || DEFAULT_SETTINGS.window.width,
     height: saved.height || DEFAULT_SETTINGS.window.height,
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    // 纯白风格：先把底色刷白，避免启动瞬间的黑屏闪烁
-    backgroundColor: '#ffffff',
+    // 跟随当前深浅色主题刷底色，避免启动瞬间闪屏
+    backgroundColor: isDark ? '#0f1219' : '#f8fafc',
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -149,9 +164,21 @@ function registerIpc(): void {
     if (!/^https?:\/\//i.test(url)) throw new Error('仅支持打开 http/https 链接')
     await shell.openExternal(url)
   })
+  ipcMain.handle(IPC.windowGetTop, (): boolean => Boolean(mainWindow?.isAlwaysOnTop()))
+  ipcMain.handle(IPC.windowSetTop, (_e, onTop: boolean): boolean => {
+    if (!mainWindow) return false
+    mainWindow.setAlwaysOnTop(Boolean(onTop))
+    return mainWindow.isAlwaysOnTop()
+  })
 
   ipcMain.handle(IPC.settingsGet, () => getSettings())
-  ipcMain.handle(IPC.settingsSet, (_e, patch) => saveSettings(patch))
+  ipcMain.handle(IPC.settingsSet, async (_e, patch) => {
+    const next = await saveSettings(patch)
+    if (patch?.theme) {
+      nativeTheme.themeSource = next.theme ?? 'light'
+    }
+    return next
+  })
 
   // 配置源一变，直播频道缓存和分类树缓存就作废：否则换完订阅再进「电视直播」
   // 或「分类浏览」还会看到上一个源的分组 / 分类。
@@ -232,8 +259,18 @@ function registerIpc(): void {
   )
 
   ipcMain.handle(IPC.categoryList, () => listCategories())
-  ipcMain.handle(IPC.categoryBrowse, (_e, bucket: string, sub: string, page: number) =>
-    browseCategory(bucket, sub, page)
+  ipcMain.handle(
+    IPC.categoryBrowse,
+    (_e, bucket: string, sub: string, page: number, filter?: CategoryFilter) =>
+      browseCategory(bucket, sub, page, filter)
+  )
+  ipcMain.handle(IPC.categoryCancel, () => {
+    cancelBrowse()
+  })
+  ipcMain.handle(IPC.categoryCapabilities, () => getFilterCapabilities())
+  ipcMain.handle(
+    IPC.categoryProbeCapabilities,
+    (_e, siteKeys?: string[], force?: boolean) => probeFilterCapabilities(siteKeys, Boolean(force))
   )
 
   ipcMain.handle(IPC.liveLoad, (_e, force?: boolean) => loadLive(Boolean(force)))
@@ -258,6 +295,12 @@ function registerIpc(): void {
 
   ipcMain.handle(IPC.playerDetect, () => detectPlayers())
   ipcMain.handle(IPC.playerOpen, (_e, url: string, title: string) => openInPlayer(url, title))
+  ipcMain.handle(IPC.mediaProbe, (_e, url: string, options?: MediaProbeOptions) =>
+    probeMedia(url, options ?? {})
+  )
+  ipcMain.handle(IPC.mediaProbeBatch, (_e, urls: string[], options?: MediaProbeOptions) =>
+    probeMediaBatch(Array.isArray(urls) ? urls : [], options ?? {})
+  )
 
   ipcMain.handle(IPC.parseList, () => listParses())
   ipcMain.handle(
@@ -288,11 +331,13 @@ void app.whenReady().then(async () => {
   // 海报和视频全黑，而主进程的 Node fetch 不读系统代理所以看起来一切正常。
   await ensureReachableProxy()
 
-  // 房间号频道（huya:// / douyin://）换出来的 m3u8 带防盗链，
-  // 而 hls.js 没法自己设 Referer（forbidden header，会被静默忽略），只能在会话层补。
+  // 房间号频道（huya:// / douyin://）与 TVBox 配置里的 headers 规则（如 *.ffzy-online2.com Referer），
+  // 因 hls.js 无法自行设置 Referer（forbidden header），统一在会话层注入。
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ['*://*/*'] },
     (details, callback) => {
+      const ruleHeaders = matchHeaderRules(details.url, getCachedHeaderRules())
+      if (Object.keys(ruleHeaders).length) Object.assign(details.requestHeaders, ruleHeaders)
       const extra = headersFor(details.url)
       if (extra) Object.assign(details.requestHeaders, extra)
       callback({ requestHeaders: details.requestHeaders })

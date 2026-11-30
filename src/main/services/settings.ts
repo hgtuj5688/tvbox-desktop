@@ -16,7 +16,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   externalPlayer: { command: '', args: ['{url}'], prefer: ['PotPlayer', 'mpv', 'VLC'] },
   window: { width: 1440, height: 900 },
   // API Key 默认留空：没填之前「AI 总结本集」按钮会提示去设置页填
-  ai: { apiKey: '', model: 'deepseek-flash', baseUrl: '' }
+  ai: { apiKey: '', model: 'deepseek-flash', baseUrl: '' },
+  theme: 'light',
+  autoSwitchSource: true,
+  skipIntro: 0,
+  skipOutro: 0,
+  playerVolume: 0.8,
+  playerRate: 1,
+  searchHistory: []
 }
 
 export async function getSettings(): Promise<AppSettings> {

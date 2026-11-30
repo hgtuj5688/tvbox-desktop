@@ -3,6 +3,7 @@ import type {
   AppInfo,
   AppSettings,
   CategoryBucket,
+  CategoryFilter,
   CategoryPage,
   ConfigSource,
   FavoriteItem,
@@ -11,11 +12,13 @@ import type {
   HomeSection,
   LiveResult,
   Site,
+  SiteFilterCapability,
   SiteSearchResult,
   SourcePresetInfo,
   Vod,
   VodDetail
 } from '@shared/types'
+import { filterSignature, parseScore, parseVodTime } from '@shared/filterMeta'
 import { isCommentary, normalizeName, scoreCandidate } from '@/utils/normalize'
 
 export interface Toast {
@@ -84,11 +87,13 @@ const emptySearch = (): SearchSession => ({
   scope: []
 })
 
-/** 分类浏览的一次会话（大类 + 子分类 + 已经翻到第几页 + 累积的结果） */
+/** 分类浏览的一次会话（大类 + 子分类 + 筛选条件 + 已经翻到第几页 + 累积的结果） */
 export interface BrowseSession {
   bucket: string
   /** 选中的子分类名，空串表示「全部」 */
   sub: string
+  /** 当前生效的多维筛选条件 */
+  filter: CategoryFilter
   page: number
   pageCount: number
   /** 正在加载第一页 */
@@ -96,12 +101,16 @@ export interface BrowseSession {
   /** 正在追加下一页 */
   loadingMore: boolean
   results: SiteSearchResult[]
+  filterSummary?: CategoryPage['filterSummary']
   error?: string
 }
+
+const emptyFilter = (): CategoryFilter => ({ sort: 'default' })
 
 const emptyBrowse = (): BrowseSession => ({
   bucket: '',
   sub: '',
+  filter: emptyFilter(),
   page: 0,
   pageCount: 0,
   running: false,
@@ -119,34 +128,38 @@ const emptyBrowse = (): BrowseSession => ({
 const staleCatalog = () => ({
   categories: [],
   categoriesLoading: false,
+  capabilities: {} as Record<string, SiteFilterCapability>,
   browse: emptyBrowse(),
   /** 换了配置源 / 改了启用开关，首页内容位也得重拉（主进程那边缓存也清了） */
   home: [] as HomeSection[],
   homeLoaded: false
 })
 
-/** 同 searchRunId：连点两个分类时，先发起的那一批要闭嘴 */
+/** 同 searchRunId：连点两个分类或快速切筛选时，先发起的那一批要闭嘴 */
 let browseRunId = 0
 
 /**
  * 后台预取的下一页。
- *
- * 实测首屏 5 个站点并发拉一页要 3~4 秒；等用户滚到底才发请求就是干等 3 秒。
- * 所以首屏一画完就把下一页悄悄拉好，滚到那里直接用现成的。
- * key 里带上 bucket/sub/page，换分类或换子分类就对不上，自然作废。
+ * key 里带上 bucket/sub/page/filterSignature，换分类或换任何筛选条件就对不上，自然作废。
  */
 let browsePrefetch: { key: string; promise: Promise<CategoryPage> } | null = null
 
-function prefetchKey(bucket: string, sub: string, page: number): string {
-  return `${bucket}::${sub}::${page}`
+function prefetchKey(bucket: string, sub: string, page: number, filter?: CategoryFilter): string {
+  return `${bucket}::${sub}::${page}::${filterSignature(filter)}`
 }
 
 /** 悄悄拉下一页。已经到底、或者同一页已经在飞，就什么都不做 */
-function startBrowsePrefetch(bucket: string, sub: string, page: number, pageCount: number): void {
+function startBrowsePrefetch(
+  bucket: string,
+  sub: string,
+  page: number,
+  pageCount: number,
+  filter?: CategoryFilter
+): void {
   if (!bucket || page < 1 || page > pageCount) return
-  const key = prefetchKey(bucket, sub, page)
+  const key = prefetchKey(bucket, sub, page, filter)
   if (browsePrefetch?.key === key) return
-  const promise = window.api.category.browse(bucket, sub, page)
+  const promise = window.api.category.browse(bucket, sub, page, filter)
   // 预取失败不弹提示：用户还没滚到那儿，真翻页时会再走一次正常流程并如实报错
   promise.catch(() => undefined)
   browsePrefetch = { key, promise }
@@ -156,9 +169,10 @@ function startBrowsePrefetch(bucket: string, sub: string, page: number, pageCoun
 function takeBrowsePrefetch(
   bucket: string,
   sub: string,
-  page: number
+  page: number,
+  filter?: CategoryFilter
 ): Promise<CategoryPage> | null {
-  if (browsePrefetch?.key !== prefetchKey(bucket, sub, page)) return null
+  if (browsePrefetch?.key !== prefetchKey(bucket, sub, page, filter)) return null
   const promise = browsePrefetch.promise
   browsePrefetch = null
   return promise
@@ -247,7 +261,42 @@ export function mergeResults(
   for (const bucket of groups.values()) {
     const bySite = collapseBySite(bucket)
     const [best, ...rest] = bySite
-    merged.push({ ...best, allSiteKeys: bySite.map((v) => v.siteKey), alternatives: rest })
+    // 同名影片跨源合并时互补缺失的元数据（地区 / 年份 / 语言 / 题材 / 评分 / 更新时间），
+    // 避免代表站点漏填某字段导致本地筛选时误丢整部影片。
+    const area = best.vod_area || rest.find((v) => v.vod_area)?.vod_area || ''
+    const year = best.vod_year || rest.find((v) => v.vod_year)?.vod_year || ''
+    const lang = best.vod_lang || rest.find((v) => v.vod_lang)?.vod_lang
+    const classParts = Array.from(
+      new Set(
+        bySite
+          .flatMap((v) => (v.vod_class ?? '').split(/[,，/、|;；\s]+/))
+          .map((x) => x.trim())
+          .filter(Boolean)
+      )
+    )
+    const vodClass = classParts.length ? classParts.join(',') : best.vod_class
+    const bestScoreNum = bySite.reduce<number | null>((acc, v) => {
+      const n = parseScore(v.vod_score)
+      if (n === null) return acc
+      return acc === null || n > acc ? n : acc
+    }, null)
+    const latestTime = bySite.reduce<string | undefined>((acc, v) => {
+      if (!v.vod_time) return acc
+      if (!acc) return v.vod_time
+      return parseVodTime(v.vod_time) > parseVodTime(acc) ? v.vod_time : acc
+    }, best.vod_time)
+
+    merged.push({
+      ...best,
+      vod_area: area,
+      vod_year: year,
+      vod_lang: lang,
+      vod_class: vodClass,
+      vod_time: latestTime,
+      vod_score: bestScoreNum !== null ? bestScoreNum.toFixed(1) : best.vod_score,
+      allSiteKeys: bySite.map((v) => v.siteKey),
+      alternatives: rest
+    })
   }
 
   merged.sort((a, b) => {
@@ -353,6 +402,24 @@ export function findSourceGroup(
   return out
 }
 
+export interface LibrarySnapshotState {
+  favorites: FavoriteItem[]
+  history: HistoryGroup[]
+}
+
+/** 正在播放会话（用于离开播放页后保活播放器实例，并支持侧栏一键返回） */
+export interface ActivePlaySession {
+  siteKey: string
+  vodId: string
+  lineIndex: number
+  epIndex: number
+  resumeSec: number
+  path: string
+  title?: string
+  epName?: string
+  pic?: string
+}
+
 interface AppState {
   ready: boolean
   info: AppInfo | null
@@ -372,6 +439,9 @@ interface AppState {
   /** 分类目录（各站点分类归并后的大类） */
   categories: CategoryBucket[]
   categoriesLoading: boolean
+  /** 各站点真实筛选能力画像（由主进程实测并缓存） */
+  capabilities: Record<string, SiteFilterCapability>
+  probingCapabilities: boolean
   browse: BrowseSession
 
   /** 电视直播：所有配置源里的频道合并后的结果 */
@@ -388,6 +458,12 @@ interface AppState {
   /** 这一轮启动有没有拉过首页内容位（Home.tsx 用它决定要不要自动触发） */
   homeLoaded: boolean
 
+  /** 当前保活中的播放会话（切到设置/其它页时保持不销毁，点侧栏「正在播放」秒回） */
+  activePlay: ActivePlaySession | null
+  setActivePlay: (session: ActivePlaySession) => void
+  updateActivePlayMeta: (meta: Partial<Pick<ActivePlaySession, 'title' | 'epName' | 'pic'>>) => void
+  clearActivePlay: () => void
+
   init: () => Promise<void>
   refreshSources: () => Promise<void>
   refreshSites: () => Promise<void>
@@ -402,7 +478,11 @@ interface AppState {
   clearSearch: () => void
   loadDetail: (siteKey: string, vodId: string) => Promise<VodDetail>
   loadCategories: () => Promise<void>
-  browseCategory: (bucket: string, sub?: string) => Promise<void>
+  loadCapabilities: () => Promise<void>
+  probeCapabilities: (siteKeys?: string[], force?: boolean) => Promise<void>
+  browseCategory: (bucket: string, sub?: string, filter?: CategoryFilter) => Promise<void>
+  updateBrowseFilter: (patch: Partial<CategoryFilter>) => Promise<void>
+  resetBrowseFilter: () => Promise<void>
   browseMore: () => Promise<void>
   clearBrowse: () => void
   loadLive: (force?: boolean) => Promise<void>
@@ -437,6 +517,8 @@ export const useApp = create<AppState>((set, get) => ({
 
   categories: [],
   categoriesLoading: false,
+  capabilities: {},
+  probingCapabilities: false,
   browse: emptyBrowse(),
 
   live: null,
@@ -449,14 +531,52 @@ export const useApp = create<AppState>((set, get) => ({
   homeLoading: false,
   homeLoaded: false,
 
+  activePlay: null,
+
+  setActivePlay(session) {
+    set((s) => {
+      const prev = s.activePlay
+      const sameItem =
+        prev &&
+        prev.siteKey === session.siteKey &&
+        prev.vodId === session.vodId &&
+        prev.lineIndex === session.lineIndex &&
+        prev.epIndex === session.epIndex
+      return {
+        activePlay: sameItem
+          ? { ...prev, ...session, title: session.title ?? prev.title, epName: session.epName ?? prev.epName, pic: session.pic ?? prev.pic }
+          : session
+      }
+    })
+  },
+
+  updateActivePlayMeta(meta) {
+    set((s) => {
+      if (!s.activePlay) return {}
+      if (
+        (meta.title === undefined || meta.title === s.activePlay.title) &&
+        (meta.epName === undefined || meta.epName === s.activePlay.epName) &&
+        (meta.pic === undefined || meta.pic === s.activePlay.pic)
+      ) {
+        return {}
+      }
+      return { activePlay: { ...s.activePlay, ...meta } }
+    })
+  },
+
+  clearActivePlay() {
+    set({ activePlay: null })
+  },
+
   async init() {
-    const [info, settings, sources, sites, presets, library] = await Promise.all([
+    const [info, settings, sources, sites, presets, library, capabilities] = await Promise.all([
       window.api.info(),
       window.api.settings.get(),
       window.api.sources.list(),
       window.api.sites.list(),
       window.api.sources.presets(),
-      window.api.library.get()
+      window.api.library.get(),
+      window.api.category.capabilities()
     ])
     set({
       info,
@@ -466,6 +586,7 @@ export const useApp = create<AppState>((set, get) => ({
       presets,
       favorites: library.favorites,
       history: library.history,
+      capabilities,
       ready: true
     })
     applyTheme(settings)
@@ -564,6 +685,15 @@ export const useApp = create<AppState>((set, get) => ({
     const keyword = (wd ?? '').trim()
     if (!keyword) return
     const runId = ++searchRunId
+    // 静默记录最近搜索历史（最多 12 条，去重排前）
+    const curHist = get().settings?.searchHistory ?? []
+    const nextHist = [keyword, ...curHist.filter((x) => x !== keyword)].slice(0, 12)
+    if (nextHist.join('\n') !== curHist.join('\n')) {
+      void window.api.settings
+        .set({ searchHistory: nextHist })
+        .then((settings) => set({ settings }))
+        .catch(() => undefined)
+    }
     // 先把上一次搜索停掉，否则它还会继续往结果里塞数据
     await window.api.search.cancel()
     // cancel() 是异步的，这期间可能又发起了新的一批，那这一批就该直接放弃
@@ -625,39 +755,143 @@ export const useApp = create<AppState>((set, get) => ({
   async loadCategories() {
     set({ categoriesLoading: true })
     try {
-      const categories = await window.api.category.list()
-      set({ categories, categoriesLoading: false })
+      const [categories, capabilities] = await Promise.all([
+        window.api.category.list(),
+        window.api.category.capabilities()
+      ])
+      set({ categories, capabilities, categoriesLoading: false })
     } catch (err) {
       set({ categoriesLoading: false })
       get().notify(`读取分类目录失败：${(err as Error).message}`, 'danger')
     }
   },
 
-  async browseCategory(bucket, sub = '') {
-    const runId = ++browseRunId
-    // 换分类就把手上那份预取作废
-    browsePrefetch = null
-    set({ browse: { ...emptyBrowse(), bucket, sub, running: true } })
+  async loadCapabilities() {
     try {
-      const page = await window.api.category.browse(bucket, sub, 1)
+      const capabilities = await window.api.category.capabilities()
+      set({ capabilities })
+    } catch {
+      // 静默忽略
+    }
+  },
+
+  async probeCapabilities(siteKeys, force = false) {
+    if (get().probingCapabilities) return
+    set({ probingCapabilities: true })
+    try {
+      const capabilities = await window.api.category.probeCapabilities(siteKeys, force)
+      set({ capabilities, probingCapabilities: false })
+      const caps = Object.values(capabilities)
+      const serverReady = caps.filter(
+        (c) =>
+          c.fields.area === 'supported' ||
+          c.fields.year === 'supported' ||
+          c.fields.class === 'supported' ||
+          c.fields.lang === 'supported'
+      ).length
+      get().notify(`筛选能力检测完成：${serverReady} 个片源支持服务端筛选`, 'success')
+    } catch (err) {
+      set({ probingCapabilities: false })
+      get().notify(`检测源筛选能力失败：${(err as Error).message}`, 'danger')
+    }
+  },
+
+  async browseCategory(bucket, sub = '', filter) {
+    const nextFilter: CategoryFilter = { sort: 'default', ...(filter ?? {}) }
+    const runId = ++browseRunId
+    browsePrefetch = null
+    void window.api.category.cancel()
+    set({
+      browse: {
+        ...emptyBrowse(),
+        bucket,
+        sub,
+        filter: nextFilter,
+        running: true
+      }
+    })
+    try {
+      const page = await window.api.category.browse(bucket, sub, 1, nextFilter)
       if (runId !== browseRunId) return
       set((s) => ({
+        capabilities: page.capabilities ? { ...s.capabilities, ...page.capabilities } : s.capabilities,
         browse: {
           ...s.browse,
           running: false,
           sub,
+          filter: nextFilter,
           page: page.page,
           pageCount: page.pageCount,
-          results: page.results
+          results: page.results,
+          filterSummary: page.filterSummary
         }
       }))
-      // 首屏已经上屏了，趁用户看第一页的时候把下一页拉好
-      startBrowsePrefetch(bucket, sub, page.page + 1, page.pageCount)
+      // 记住本次筛选偏好（仅在有真实选定大类时保存；界面上方始终明示，不形成隐藏过滤）
+      void window.api.settings.set({
+        browseMemory: {
+          bucket,
+          sub,
+          siteKey: nextFilter.siteKey,
+          area: nextFilter.area,
+          year: nextFilter.year,
+          genre: nextFilter.genre,
+          lang: nextFilter.lang,
+          sort: nextFilter.sort,
+          serverOnly: nextFilter.serverOnly
+        }
+      }).then((settings) => set({ settings })).catch(() => undefined)
+      startBrowsePrefetch(bucket, sub, page.page + 1, page.pageCount, nextFilter)
     } catch (err) {
       if (runId !== browseRunId) return
       set((s) => ({ browse: { ...s.browse, running: false, error: (err as Error).message } }))
       get().notify(`加载「${bucket}」失败：${(err as Error).message}`, 'danger')
     }
+  },
+
+  async updateBrowseFilter(patch) {
+    const current = get().browse
+    const nextFilter: CategoryFilter = { ...current.filter, ...patch }
+    // 清理空串字段，保持对象干净
+    if (!nextFilter.siteKey) delete nextFilter.siteKey
+    if (!nextFilter.area) delete nextFilter.area
+    if (!nextFilter.year) delete nextFilter.year
+    if (!nextFilter.genre) delete nextFilter.genre
+    if (!nextFilter.lang) delete nextFilter.lang
+    if (!nextFilter.serverOnly) delete nextFilter.serverOnly
+    if (!nextFilter.sort) nextFilter.sort = 'default'
+
+    if (!current.bucket) {
+      set((s) => ({ browse: { ...s.browse, filter: nextFilter } }))
+      return
+    }
+
+    // 仅改变前端已加载结果的本地排序时，无需重发网络请求
+    const onlySortChanged =
+      (nextFilter.siteKey ?? '') === (current.filter.siteKey ?? '') &&
+      (nextFilter.area ?? '') === (current.filter.area ?? '') &&
+      (nextFilter.year ?? '') === (current.filter.year ?? '') &&
+      (nextFilter.genre ?? '') === (current.filter.genre ?? '') &&
+      (nextFilter.lang ?? '') === (current.filter.lang ?? '') &&
+      Boolean(nextFilter.serverOnly) === Boolean(current.filter.serverOnly) &&
+      nextFilter.sort !== current.filter.sort
+
+    const caps = get().capabilities
+    const anyServerScore = Object.values(caps).some((c) => c.fields.byScore === 'supported')
+    if (onlySortChanged && !(nextFilter.sort === 'score' && anyServerScore) && !(current.filter.sort === 'score' && anyServerScore)) {
+      set((s) => ({ browse: { ...s.browse, filter: nextFilter } }))
+      return
+    }
+
+    await get().browseCategory(current.bucket, current.sub, nextFilter)
+  },
+
+  async resetBrowseFilter() {
+    const current = get().browse
+    if (!current.bucket) {
+      set((s) => ({ browse: { ...s.browse, filter: emptyFilter() } }))
+      return
+    }
+    await get().browseCategory(current.bucket, current.sub, emptyFilter())
   },
 
   async browseMore() {
@@ -666,20 +900,14 @@ export const useApp = create<AppState>((set, get) => ({
     if (current.page >= current.pageCount) return
     const runId = browseRunId
     const next = current.page + 1
-    // 进入新一页前先清掉上一次的失败标记，否则界面上的「重试」会一直是错误态
     set((s) => ({ browse: { ...s.browse, loadingMore: true, error: undefined } }))
     try {
-      // 首屏之后我们已经在后台把这一页拉好了，直接取现成的；没取到才自己发请求
       const page =
-        takeBrowsePrefetch(current.bucket, current.sub, next) ??
-        window.api.category.browse(current.bucket, current.sub, next)
+        takeBrowsePrefetch(current.bucket, current.sub, next, current.filter) ??
+        window.api.category.browse(current.bucket, current.sub, next, current.filter)
       const resolved = await page
       if (runId !== browseRunId) return
       set((s) => {
-        // 同一个站点在新的页码上返回整批重复内容时（有些站点翻页是假的），
-        // 用 siteKey + vod_id 去重，免得界面上出现两遍同样的卡片。
-        // 注意是「把新一页接到旧列表后面」，不是用新一页整个替换掉——
-        // 替换的话页面上永远只有最后一页那几条。
         const seen = new Set(
           s.browse.results.flatMap((r) => r.list.map((v) => `${r.siteKey}::${v.vod_id}`))
         )
@@ -690,27 +918,29 @@ export const useApp = create<AppState>((set, get) => ({
           byKey.set(r.siteKey, { ...r, list: prev ? [...prev.list, ...fresh] : fresh })
         }
         return {
+          capabilities: resolved.capabilities
+            ? { ...s.capabilities, ...resolved.capabilities }
+            : s.capabilities,
           browse: {
             ...s.browse,
             loadingMore: false,
             page: resolved.page,
             pageCount: Math.max(s.browse.pageCount, resolved.pageCount),
-            results: [...byKey.values()]
+            results: [...byKey.values()],
+            filterSummary: resolved.filterSummary ?? s.browse.filterSummary
           }
         }
       })
-      // 接着把下下页也拉好，这样一路往下滚都是一次到位
       startBrowsePrefetch(
         current.bucket,
         current.sub,
         resolved.page + 1,
-        Math.max(current.pageCount, resolved.pageCount)
+        Math.max(current.pageCount, resolved.pageCount),
+        current.filter
       )
     } catch (err) {
       if (runId !== browseRunId) return
       const message = (err as Error).message
-      // 页码不前进，所以自动加载必须靠 error 停下来：否则哨兵一直在视口里就会
-      // 无限重试同一页，把站点打爆、界面也一直转圈。
       set((s) => ({ browse: { ...s.browse, loadingMore: false, error: message } }))
       get().notify(`加载下一页失败：${message}`, 'danger')
     }
@@ -719,6 +949,7 @@ export const useApp = create<AppState>((set, get) => ({
   clearBrowse() {
     browseRunId++
     browsePrefetch = null
+    void window.api.category.cancel()
     set({ browse: emptyBrowse() })
   },
 
@@ -772,8 +1003,9 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   async recordHistory(entry) {
-    await window.api.library.record(entry)
-    await get().loadLibrary()
+    // 主进程回传最新历史分组：只更新 history，不动 favorites，也不再多发一次全量 get
+    const history = await window.api.library.record(entry)
+    set({ history })
   },
 
   async removeHistory(key) {
@@ -811,14 +1043,54 @@ export const useApp = create<AppState>((set, get) => ({
   }
 }))
 
-/** 把设置里的强调色与密度写到根节点，CSS 变量驱动全局 */
+/** 把设置里的强调色、密度与深浅色主题写到根节点，CSS 变量驱动全局 */
+let themeMedia: MediaQueryList | null = null
+let latestSettings: AppSettings | null = null
+
 function applyTheme(settings: AppSettings): void {
+  latestSettings = settings
   const root = document.documentElement
+  const mode = settings.theme ?? 'light'
+  const resolved =
+    mode === 'system'
+      ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light'
+      : mode
+  root.dataset.theme = resolved
+  root.dataset.density = settings.density
   if (settings.accent) {
     root.style.setProperty('--accent', settings.accent)
     root.style.setProperty('--accent-hover', shade(settings.accent, -12))
+    const rgb = hexToRgb(settings.accent)
+    if (rgb) {
+      const dark = resolved === 'dark'
+      // 由强调色派生徽标底色/边框，换任意强调色都不会再残留蓝色调
+      root.style.setProperty('--accent-soft', `rgba(${rgb}, ${dark ? 0.18 : 0.1})`)
+      root.style.setProperty('--accent-border', `rgba(${rgb}, ${dark ? 0.4 : 0.35})`)
+      root.style.setProperty('--accent-text', dark ? shade(settings.accent, 30) : settings.accent)
+    }
+  } else {
+    // 未自定义强调色：清掉内联覆盖，回到 CSS 里按主题调好的默认值
+    for (const v of ['--accent', '--accent-hover', '--accent-soft', '--accent-border', '--accent-text']) {
+      root.style.removeProperty(v)
+    }
   }
-  root.dataset.density = settings.density
+  // 「跟随系统」时监听系统深浅色变化，运行中切换也能即时跟随
+  if (!themeMedia && window.matchMedia) {
+    themeMedia = window.matchMedia('(prefers-color-scheme: dark)')
+    themeMedia.addEventListener('change', () => {
+      if (latestSettings) applyTheme(latestSettings)
+    })
+  }
+}
+
+/** hex 颜色转 "r, g, b"，供 rgba() 派生半透明变体 */
+function hexToRgb(hex: string): string | null {
+  const m = /^#?([\da-f]{6})$/i.exec(hex.trim())
+  if (!m) return null
+  const num = parseInt(m[1], 16)
+  return `${(num >> 16) & 0xff}, ${(num >> 8) & 0xff}, ${num & 0xff}`
 }
 
 /** 简单调暗/调亮 hex 颜色 */

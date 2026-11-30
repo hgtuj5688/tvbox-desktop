@@ -83,6 +83,11 @@ export const CMS_ITEMS = [
     vod_pic: POSTER_1,
     vod_remarks: '更新至 03',
     vod_year: '2024',
+    vod_area: '香港',
+    vod_lang: '粤语',
+    vod_class: '剧情,动作',
+    vod_score: '8.2',
+    vod_time: '2026-11-29 12:00:00',
     type_name: '自检剧'
   },
   {
@@ -91,6 +96,11 @@ export const CMS_ITEMS = [
     vod_pic: POSTER_2,
     vod_remarks: '完结',
     vod_year: '2023',
+    vod_area: '美国',
+    vod_lang: '英语',
+    vod_class: '科幻,动作',
+    vod_score: '7.1',
+    vod_time: '2026-11-28 12:00:00',
     type_name: '自检片'
   }
 ]
@@ -175,6 +185,12 @@ export const categoryItems = (page, typeId) =>
     vod_name: `自检分类片${typeId}第${page}页之${n}`,
     vod_pic: n === 1 ? POSTER_1 : POSTER_2,
     vod_remarks: `第 ${page} 页`,
+    vod_area: n === 1 ? '香港' : '美国',
+    vod_year: n === 1 ? '2024' : '2025',
+    vod_lang: n === 1 ? '粤语' : '英语',
+    vod_class: n === 1 ? '剧情,犯罪' : '科幻,冒险',
+    vod_score: n === 1 ? '8.1' : '6.5',
+    vod_time: n === 1 ? '2026-11-29 10:00:00' : '2026-11-28 10:00:00',
     type_name: TYPE_NAME.get(typeId) ?? String(typeId)
   }))
 
@@ -247,11 +263,22 @@ export function createStub() {
       // 所以桩必须自己报 pagecount —— 应用要读这个字段，不能靠「本页满没满」猜。
       if (types.length) {
         const pg = Number(url.searchParams.get('pg') ?? '1') || 1
-        // 真实苹果CMS 对同一个 t 只认一个值（重复 t 是「最后一个生效」而不是 OR），
-        // 所以桩也按第一个 t 决定返回哪一批条目——多个 t 同时出现就说明
-        // 调用方搞错了，自检会因此拿到不匹配的片名而失败。
         const typeId = Number(types[0])
-        const list = categoryItems(pg, typeId)
+        const area = url.searchParams.get('area') ?? ''
+        const year = url.searchParams.get('year') ?? ''
+        const vodClass = url.searchParams.get('class') ?? ''
+        const lang = url.searchParams.get('lang') ?? ''
+        let list = categoryItems(pg, typeId)
+        const hasFilter = Boolean(area || year || vodClass || lang)
+        if (hasFilter) {
+          list = list.filter((it) => {
+            if (area && !it.vod_area.includes(area)) return false
+            if (year && it.vod_year !== year) return false
+            if (vodClass && !it.vod_class.includes(vodClass)) return false
+            if (lang && !it.vod_lang.includes(lang)) return false
+            return true
+          })
+        }
         state.lastTypes = types
         state.lastPage = pg
         state.pageCalls.push(pg)
@@ -260,9 +287,9 @@ export function createStub() {
           code: 1,
           msg: 'ok',
           page: pg,
-          pagecount: 3,
+          pagecount: hasFilter ? 1 : 3,
           limit: 20,
-          total: 6,
+          total: hasFilter ? list.length : 6,
           list
         })
         return
@@ -352,8 +379,31 @@ export function createStub() {
     if (url.pathname === '/media/live.m3u8' || url.pathname === '/media/live2.m3u8') {
       res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' })
       res.end(
-        '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n'
+        '#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=2400000,RESOLUTION=1920x1080\nsub.m3u8\n'
       )
+      return
+    }
+
+    if (url.pathname === '/media/sub.m3u8') {
+      res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' })
+      const segs = Array.from({ length: 100 }, (_, i) => `#EXTINF:6.0,\nseg${i}.ts`).join('\n')
+      res.end(
+        `#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:0\n${segs}\n#EXT-X-ENDLIST\n`
+      )
+      return
+    }
+
+    if (/^\/media\/seg\d+\.ts$/.test(url.pathname)) {
+      res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': '1800000' })
+      if (req.method === 'HEAD') res.end()
+      else res.end(Buffer.alloc(16))
+      return
+    }
+
+    if (url.pathname === '/media/direct.mp4') {
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': '524288000' })
+      if (req.method === 'HEAD') res.end()
+      else res.end(Buffer.alloc(16))
       return
     }
 

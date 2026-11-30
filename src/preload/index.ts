@@ -7,16 +7,19 @@ import type {
   AppInfo,
   AppSettings,
   CategoryBucket,
+  CategoryFilter,
   CategoryPage,
   ConfigSource,
   SourcePresetInfo,
   FavoriteItem,
+  HistoryGroup,
   HistoryItem,
   HomeSection,
   LibrarySnapshot,
   LiveResult,
   LiveResolved,
   LiveHealth,
+  MediaProbeInfo,
   PlayerInfo,
   ParseInfo,
   ParseResult,
@@ -25,6 +28,7 @@ import type {
   SearchProgress,
   SearchResponse,
   Site,
+  SiteFilterCapability,
   TestResult,
   VodDetail
 } from '@shared/types'
@@ -32,6 +36,10 @@ import type {
 const api = {
   info: (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appInfo),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke(IPC.openExternal, url),
+  window: {
+    getAlwaysOnTop: (): Promise<boolean> => ipcRenderer.invoke(IPC.windowGetTop),
+    setAlwaysOnTop: (onTop: boolean): Promise<boolean> => ipcRenderer.invoke(IPC.windowSetTop, onTop)
+  },
 
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke(IPC.settingsGet),
@@ -85,8 +93,20 @@ const api = {
 
   category: {
     list: (): Promise<CategoryBucket[]> => ipcRenderer.invoke(IPC.categoryList),
-    browse: (bucket: string, sub = '', page = 1): Promise<CategoryPage> =>
-      ipcRenderer.invoke(IPC.categoryBrowse, bucket, sub, page)
+    browse: (
+      bucket: string,
+      sub = '',
+      page = 1,
+      filter?: CategoryFilter
+    ): Promise<CategoryPage> => ipcRenderer.invoke(IPC.categoryBrowse, bucket, sub, page, filter),
+    cancel: (): Promise<void> => ipcRenderer.invoke(IPC.categoryCancel),
+    capabilities: (): Promise<Record<string, SiteFilterCapability>> =>
+      ipcRenderer.invoke(IPC.categoryCapabilities),
+    probeCapabilities: (
+      siteKeys?: string[],
+      force = false
+    ): Promise<Record<string, SiteFilterCapability>> =>
+      ipcRenderer.invoke(IPC.categoryProbeCapabilities, siteKeys, force)
   },
 
   home: {
@@ -113,7 +133,7 @@ const api = {
     removeFavorite: (key: string): Promise<void> =>
       ipcRenderer.invoke(IPC.libraryRemoveFavorite, key),
     clearFavorites: (): Promise<void> => ipcRenderer.invoke(IPC.libraryClearFavorites),
-    record: (input: Omit<HistoryItem, 'updatedAt'>): Promise<void> =>
+    record: (input: Omit<HistoryItem, 'updatedAt'>): Promise<HistoryGroup[]> =>
       ipcRenderer.invoke(IPC.libraryRecord, input),
     /** key 是归一化片名（HistoryGroup.key），会删掉这部片在所有源上的记录 */
     removeHistory: (key: string): Promise<void> => ipcRenderer.invoke(IPC.libraryRemoveHistory, key),
@@ -123,7 +143,16 @@ const api = {
   player: {
     detect: (): Promise<PlayerInfo[]> => ipcRenderer.invoke(IPC.playerDetect),
     open: (url: string, title: string): Promise<{ player: string; args: string[] }> =>
-      ipcRenderer.invoke(IPC.playerOpen, url, title)
+      ipcRenderer.invoke(IPC.playerOpen, url, title),
+    probe: (
+      url: string,
+      options?: { force?: boolean; resolvePage?: boolean; referer?: string; timeout?: number }
+    ): Promise<MediaProbeInfo> => ipcRenderer.invoke(IPC.mediaProbe, url, options ?? {}),
+    probeBatch: (
+      urls: string[],
+      options?: { force?: boolean; resolvePage?: boolean; referer?: string; timeout?: number }
+    ): Promise<Record<string, MediaProbeInfo>> =>
+      ipcRenderer.invoke(IPC.mediaProbeBatch, urls, options ?? {})
   },
 
   parse: {

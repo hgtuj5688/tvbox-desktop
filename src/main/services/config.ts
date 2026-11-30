@@ -9,6 +9,7 @@ import type {
   Site,
   SiteType
 } from '@shared/types'
+import { parseNativeFilters } from '@shared/filterMeta'
 import { fetchJson } from './http'
 
 /**
@@ -154,13 +155,20 @@ export function normalizeSite(input: unknown, ctx: SiteNormalizeContext): Site |
     sourceId: ctx.sourceId,
     sourceName: ctx.sourceName,
     enabled: flag(raw.enabled, true),
-    rules
+    rules,
+    filters: parseNativeFilters(raw.filters ?? raw.ext?.filters)
   }
   if (!Object.keys(site.header ?? {}).length) delete site.header
 
   // 桌面端不支持的能力，显式标注原因，UI 上灰显而不是静默丢弃
   if (!site.api || /^(proxy|assets|file|clan|to):/i.test(site.api)) {
     site.unsupported = '该站点依赖内置 Spider 或本地资源，桌面端无法直接请求'
+    site.searchable = false
+    site.quickSearch = false
+  } else if (/\.(js|py)(?:[?#]|$)/i.test(site.api) || /^csp_/i.test(site.api)) {
+    // drpy/JS 脚本站点的 api 是脚本地址而非数据接口，type 却常写 3，
+    // 不拦的话会走 CMS 请求拿回一坨脚本源码，报出难以理解的解析错误
+    site.unsupported = '该站点依赖 drpy/JS 脚本或内置 Spider，桌面端无法运行'
     site.searchable = false
     site.quickSearch = false
   } else if (type === 0) {

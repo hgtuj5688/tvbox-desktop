@@ -100,12 +100,51 @@ export function parseLooseJson<T = unknown>(text: string): T {
   try {
     return JSON.parse(cleaned) as T
   } catch {
-    // 兜底：截取第一个 { 到最后一个 }
+    // 兜底：截取第一个 { 到最后一个 }，再做宽松清理
     const start = cleaned.indexOf('{')
     const end = cleaned.lastIndexOf('}')
-    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1)) as T
-    throw new Error('返回内容不是合法 JSON')
+    const body = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned
+    try {
+      return JSON.parse(sanitizeLooseJson(body)) as T
+    } catch {
+      throw new Error('返回内容不是合法 JSON')
+    }
   }
+}
+
+/**
+ * 网上流传的 TVBox 配置常见两类不合规：字符串值里有裸换行/制表符、
+ * 行间夹带 // 注释。逐字符扫描：字符串内转义控制字符，字符串外剔除注释，
+ * 避免误伤 URL 里的 // 和合法转义。
+ */
+function sanitizeLooseJson(text: string): string {
+  let out = ''
+  let inString = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') {
+        out += ch + (text[i + 1] ?? '')
+        i++
+        continue
+      }
+      if (ch === '"') inString = false
+      const code = ch.charCodeAt(0)
+      if (code < 0x20) {
+        out +=
+          ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : '\\u' + code.toString(16).padStart(4, '0')
+        continue
+      }
+    } else if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      out += '\n'
+      continue
+    } else if (ch === '"') {
+      inString = true
+    }
+    out += ch
+  }
+  return out
 }
 
 /** 按 host 通配规则匹配请求头，支持 *.example.com */

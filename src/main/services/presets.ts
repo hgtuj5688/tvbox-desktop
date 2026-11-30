@@ -30,6 +30,7 @@ export interface SourcePreset {
     name: string
     note: string
     sites: Record<string, unknown>[]
+    headers?: Record<string, unknown>[]
     lives: Record<string, unknown>[]
     tvboxDesktop?: Record<string, unknown>
   }
@@ -38,13 +39,13 @@ export interface SourcePreset {
 const PUBLIC_CMS: SourcePreset = {
   id: 'public-cms',
   name: '公开可用源（苹果CMS 采集站）',
-  desc: '实测存活的 5 个公开采集接口 + 2 个公开直播源。这类源随时可能失效，失效后在「影视源」「电视直播」页一看便知。',
-  siteCount: 5,
-  liveCount: 2,
+  desc: '内置 10 个公开采集接口与 4 个公开直播源（IPv4 综合及香港、澳门、台湾频道）。这类源随时可能失效，失效后在「影视源」「电视直播」页一看便知。',
+  siteCount: 10,
+  liveCount: 4,
   config: {
     format: 'tvbox-desktop/1',
     name: '公开可用源（苹果CMS 采集站）',
-    note: '实测存活的公开采集接口，全部是标准苹果CMS v10 的 /api.php/provide/vod。判断标准有三条：列表接口有数据、带 wd 的搜索有结果、详情能解析出剧集地址。直播源一 txt 一 m3u，用来覆盖两种解析格式。',
+    note: '内置公开采集接口示例（标准苹果CMS v10 /api.php/provide/vod，非凡播放线路所需 Referer 由 headers 规则统一注入）与公开 IPTV 直播源示例（IPv4 综合 + 香港/澳门/台湾频道）。',
     sites: [
       {
         key: 'ffzy',
@@ -80,16 +81,73 @@ const PUBLIC_CMS: SourcePreset = {
         type: 'cms',
         api: 'https://subocaiji.com/api.php/provide/vod',
         searchable: 1
+      },
+      {
+        key: 'suoni',
+        name: '索尼资源',
+        type: 'cms',
+        api: 'https://suoniapi.com/api.php/provide/vod/',
+        searchable: 1
+      },
+      {
+        key: 'huya',
+        name: '虎牙资源',
+        type: 'cms',
+        api: 'https://www.huyaapi.com/api.php/provide/vod/from/hym3u8',
+        searchable: 1
+      },
+      {
+        key: 'hhzy',
+        name: '火狐资源',
+        type: 'cms',
+        api: 'https://hhzyapi.com/api.php/provide/vod/',
+        searchable: 1
+      },
+      {
+        key: 'bfzy',
+        name: '暴风资源',
+        type: 'cms',
+        api: 'https://app.bfzyapi.com/api.php/provide/vod/',
+        searchable: 1
+      },
+      {
+        key: 'bdzy',
+        name: '百度资源',
+        type: 'cms',
+        api: 'https://api.apibdzy.com/api.php/provide/vod/',
+        searchable: 1
       }
     ],
-    // 只留 IPv4 那一条。实测 Gather.m3u 的 123 条线路里 108 条（88%）拉不起来，
-    // 而且它和 iptv4.txt 一个重名的频道都没有（补不上线路），留着只会让频道列表
-    // 里多出一堆点开就失败的卡。
+    headers: [
+      {
+        host: '*.ffzy-online2.com',
+        header: {
+          'User-Agent': 'Mozilla/5.0',
+          Referer: 'https://whstyysj.com/'
+        }
+      }
+    ],
+    // IPv4 综合直播源 + 香港、澳门、台湾频道
     lives: [
       {
         name: '公开直播源·IPv4（txt）',
         type: 0,
-        url: 'https://live.zbds.top/tv/iptv4.txt'
+        url: 'https://live.hacks.tools/tv/iptv4.txt'
+      },
+      {
+        name: 'IPTV 香港频道（m3u）',
+        type: 0,
+        url: 'https://live.hacks.tools/tv/ipv4/categories/hong_kong.m3u'
+      },
+      {
+        name: 'IPTV 澳门频道（m3u）',
+        type: 0,
+        url: 'https://live.hacks.tools/tv/ipv4/categories/macau.m3u'
+      },
+      {
+        name: 'IPTV 台湾频道（m3u）',
+        type: 0,
+        url: 'https://live.hacks.tools/tv/ipv4/categories/taiwan.m3u'
       }
     ],
     // 首页内容位。写在这里的行优先于「每个源一条最近更新」的默认行为，

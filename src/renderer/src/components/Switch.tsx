@@ -12,7 +12,8 @@ export function Switch({ checked, onChange, disabled, title }: SwitchProps): JSX
       className={`switch${checked ? ' on' : ''}`}
       disabled={disabled}
       title={title}
-      aria-pressed={checked}
+      role="switch"
+      aria-checked={checked}
       onClick={() => onChange(!checked)}
     />
   )

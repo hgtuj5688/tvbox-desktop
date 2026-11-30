@@ -64,13 +64,13 @@ textarea {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #e0e3e9;
+  background: var(--scroll-thumb);
   border-radius: 6px;
   border: 3px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #c9ced8;
+  background: var(--scroll-thumb-hover);
   background-clip: content-box;
 }
 ::-webkit-scrollbar-corner {
@@ -251,7 +251,7 @@ textarea {
 }
 
 .nav-item.active .nav-count {
-  background: #fff;
+  background: var(--surface);
   color: var(--accent);
 }
 
@@ -292,7 +292,7 @@ textarea {
   align-items: center;
   gap: var(--gap);
   padding: 0 var(--gap-l) 0 var(--gap);
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--topbar-bg);
   backdrop-filter: saturate(180%) blur(12px);
   position: relative;
   z-index: 20;
@@ -330,7 +330,7 @@ textarea {
 }
 
 .search-box input:focus {
-  background: #fff;
+  background: var(--surface);
   border-color: var(--accent-border);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
@@ -352,7 +352,7 @@ textarea {
   padding: 0 12px;
   border-radius: var(--radius-s);
   border: 1px solid var(--border-strong);
-  background: #fff;
+  background: var(--surface);
   color: var(--text);
   cursor: pointer;
   white-space: nowrap;
@@ -362,7 +362,7 @@ textarea {
 
 .btn:hover:not(:disabled) {
   background: var(--bg-2);
-  border-color: #d6dae1;
+  border-color: var(--border-strong);
 }
 
 .btn:active:not(:disabled) {
@@ -426,7 +426,7 @@ textarea {
   padding: 0 10px;
   border-radius: var(--radius-s);
   border: 1px solid var(--border-strong);
-  background: #fff;
+  background: var(--surface);
   outline: none;
   width: 100%;
   transition: all var(--dur) var(--ease);
@@ -476,7 +476,7 @@ textarea {
   width: 36px;
   height: 20px;
   border-radius: 20px;
-  background: #d9dde4;
+  background: var(--switch-bg);
   border: none;
   cursor: pointer;
   padding: 0;
@@ -492,8 +492,8 @@ textarea {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
   transition: transform var(--dur) var(--ease);
 }
 
@@ -531,7 +531,7 @@ textarea {
 
 .tag-accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
 }
 .tag-success {
   background: var(--success-soft);
@@ -546,7 +546,7 @@ textarea {
   color: var(--danger);
 }
 .tag-outline {
-  background: #fff;
+  background: var(--surface);
   border-color: var(--border-strong);
   color: var(--text-2);
 }
@@ -570,7 +570,7 @@ textarea {
    ========================================================================== */
 
 .panel {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
   overflow: hidden;
@@ -605,7 +605,7 @@ textarea {
 }
 
 .stat {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-l);
   padding: 14px var(--gap-l);
@@ -755,7 +755,7 @@ textarea {
 }
 
 .skeleton {
-  background: linear-gradient(90deg, #f1f3f5 25%, #e9ecf1 37%, #f1f3f5 63%);
+  background: linear-gradient(90deg, var(--bg-2) 25%, var(--bg-3) 37%, var(--bg-2) 63%);
   background-size: 400% 100%;
   animation: shimmer 1.4s ease infinite;
   border-radius: var(--radius-s);
@@ -783,15 +783,15 @@ textarea {
 
 .banner-info {
   background: var(--accent-soft);
-  color: #1e40af;
+  color: var(--info-text);
 }
 .banner-warn {
   background: var(--warn-soft);
-  color: #9a3412;
+  color: var(--warn-text);
 }
 .banner-danger {
   background: var(--danger-soft);
-  color: #991b1b;
+  color: var(--danger-text);
 }
 
 .spin {

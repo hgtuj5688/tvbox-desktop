@@ -33,7 +33,69 @@ export interface Site {
   unsupported?: string
   /** 手写配置的网页解析规则 */
   rules?: HtmlRules
+  /** 配置里原生声明的筛选维度（兼容 TVBox filters 格式） */
+  filters?: Record<string, FilterDimension[]>
 }
+
+export interface FilterOption {
+  label: string
+  value: string
+}
+
+export interface FilterDimension {
+  key: string
+  name: string
+  values: FilterOption[]
+}
+
+export type FilterField = 'area' | 'year' | 'class' | 'lang' | 'sort'
+
+export type BrowseSort = 'default' | 'time' | 'score' | 'year' | 'sources'
+
+export type FieldSupportStatus = 'unknown' | 'supported' | 'unsupported'
+
+export interface SiteFilterCapability {
+  siteKey: string
+  siteName: string
+  siteType: SiteType
+  /** 配置中声明的 filterable 标记 */
+  configFilterable: boolean
+  /** 是否已完成过服务端实测 */
+  probed: boolean
+  probedAt: number
+  /** 各字段的服务端真实能力（不是盲信 HTTP 200，而是验证结果确实改变且匹配条件） */
+  fields: {
+    area: FieldSupportStatus
+    year: FieldSupportStatus
+    class: FieldSupportStatus
+    lang: FieldSupportStatus
+    byScore: FieldSupportStatus
+    hours: FieldSupportStatus
+  }
+  /** 接口或配置声明的原生筛选选项，按 type_id 索引 */
+  nativeFilters?: Record<string, FilterDimension[]>
+  /** 不支持服务端筛选的简明原因 */
+  reason?: string
+}
+
+export interface CategoryFilter {
+  /** 指定单个片源 key，空串/未传表示全部片源 */
+  siteKey?: string
+  /** 地区，如「香港」「大陆」「美国」 */
+  area?: string
+  /** 年份，如「2024」或区间「2010-2019」 */
+  year?: string
+  /** 细分题材/标签，如「犯罪」「悬疑」 */
+  genre?: string
+  /** 语言，如「粤语」「国语」「英语」 */
+  lang?: string
+  /** 排序方式：default=最新（服务端默认），其余明确标注范围 */
+  sort?: BrowseSort
+  /** 仅向实测支持当前筛选条件的服务端源发起请求，跳过仅能本地过滤的源 */
+  serverOnly?: boolean
+}
+
+export type SiteFilterMode = 'none' | 'server' | 'partial' | 'local' | 'skipped'
 
 export interface HtmlRules {
   list?: string
@@ -182,6 +244,10 @@ export interface Vod {
   vod_remarks: string
   vod_year: string
   vod_area: string
+  vod_lang?: string
+  vod_class?: string
+  vod_time?: string
+  vod_hits?: number
   vod_actor: string
   vod_director: string
   type_name: string
@@ -361,6 +427,32 @@ export interface AppSettings {
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */
   ai: AiSettings
+  /** 记住常用的分类浏览筛选条件（界面上始终显式展示，不会形成隐藏过滤） */
+  browseMemory?: {
+    bucket?: string
+    sub?: string
+    siteKey?: string
+    area?: string
+    year?: string
+    genre?: string
+    lang?: string
+    sort?: BrowseSort
+    serverOnly?: boolean
+  }
+  /** 界面外观：light=纯白浅色 / dark=护眼深色 / system=跟随系统 */
+  theme?: 'light' | 'dark' | 'system'
+  /** 播放失败时是否自动顺次切换下一个同名片源 */
+  autoSwitchSource?: boolean
+  /** 自动跳过片头（秒），0 表示不跳过 */
+  skipIntro?: number
+  /** 片尾剩余 N 秒自动切下一集，0 表示播完再切 */
+  skipOutro?: number
+  /** 记忆播放器音量 (0~1) */
+  playerVolume?: number
+  /** 记忆播放器倍速 */
+  playerRate?: number
+  /** 最近搜索历史 */
+  searchHistory?: string[]
 }
 
 export interface AiSettings {
@@ -435,6 +527,14 @@ export interface SiteSearchResult {
   /** 失败原因，或成功时的补充说明 */
   message: string
   list: Vod[]
+  /** 分类浏览时该站点本次实际采用的筛选执行方式 */
+  filterMode?: SiteFilterMode
+  /** 该站点本次由服务端真正生效的筛选维度 */
+  serverApplied?: FilterField[]
+  /** 该站点本次在本地对已返回页过滤的筛选维度 */
+  localApplied?: FilterField[]
+  /** 筛选执行说明（如不支持服务端筛选的原因） */
+  filterNote?: string
 }
 
 /** 边搜边回报的进度事件 */
@@ -458,6 +558,36 @@ export interface PlayerInfo {
   path: string
   /** scan = 扫常见安装路径找到的；registry = 从系统文件关联里问出来的；manual = 设置里手填的 */
   source?: 'scan' | 'registry' | 'manual'
+}
+
+/** 播放前对单条视频地址的清晰度与文件大小探测结果 */
+export interface MediaProbeInfo {
+  url: string
+  ok: boolean
+  /** 探测耗时（毫秒） */
+  ms: number
+  /** 流类型：hls / direct / page / unknown */
+  kind: 'hls' | 'direct' | 'page' | 'unknown'
+  /** 基于真实分辨率判定的清晰度标签（如 4K / 2K / 1080P / 720P / 480P），测不到时不虚构 */
+  qualityLabel?: string
+  width?: number
+  height?: number
+  /** 码率（bps），来自 master 列表或按代表分片实测计算 */
+  bitrate?: number
+  /** 文件大小（字节） */
+  sizeBytes?: number
+  /** true = 估算大小（HLS 分片抽样或码率估算）；false = 精确 Content-Length */
+  sizeEstimated?: boolean
+  /** 总时长（秒） */
+  durationSec?: number
+  /** HLS 分片数量 */
+  segmentCount?: number
+  /** 真实探测来源说明，便于界面向用户透明解释 */
+  sourceNote?: string
+  /** 探测失败或上游拒绝原因，如 HTTP 403 / 超时 */
+  error?: string
+  /** 探测时间戳 */
+  at: number
 }
 
 export interface SearchOptions {
@@ -513,6 +643,18 @@ export interface CategoryPage {
   /** 选中的子分类名，空串表示「全部」 */
   sub: string
   results: SiteSearchResult[]
+  /** 本次请求生效的筛选条件 */
+  filters?: CategoryFilter
+  /** 参与站点的最新真实筛选能力画像 */
+  capabilities?: Record<string, SiteFilterCapability>
+  /** 本次请求在全站维度的筛选范围汇总，供界面诚实展示 */
+  filterSummary?: {
+    serverSites: string[]
+    partialSites: string[]
+    localSites: string[]
+    skippedSites: string[]
+    activeFields: FilterField[]
+  }
 }
 
 /** 首页的一个内容位（一行横向滑动的内容） */

@@ -113,7 +113,7 @@ export async function clearFavorites(): Promise<void> {
  * position 0 / duration 0 的记录。如果无条件覆盖，进度条就会永远显示不出来。
  * 只有在同一集的进度确实是新的（拿到了有效时长）时才覆盖进度。
  */
-export async function recordHistory(input: Omit<HistoryItem, 'updatedAt'>): Promise<void> {
+export async function recordHistory(input: Omit<HistoryItem, 'updatedAt'>): Promise<HistoryGroup[]> {
   const key = itemKey(input.siteKey, input.vodId)
   const list = await readHistory()
   const idx = list.findIndex((h) => itemKey(h.siteKey, h.vodId) === key)
@@ -139,6 +139,8 @@ export async function recordHistory(input: Omit<HistoryItem, 'updatedAt'>): Prom
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, MAX_HISTORY)
   writeStore(HISTORY, trimmed)
+  // 回传最新历史分组，渲染进程据此只更新 history，不必再全量拉回收藏+历史
+  return listHistory()
 }
 
 /** 删掉一整组 —— 同一部剧在**所有**源上的记录一起去掉。key 是 normalizeName 的结果 */

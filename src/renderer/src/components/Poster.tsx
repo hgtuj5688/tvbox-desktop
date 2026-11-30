@@ -22,7 +22,14 @@ export function Poster({ src, name, className = '' }: PosterProps): JSX.Element 
   return (
     <div className={`poster ${className}`}>
       {usable ? (
-        <img src={src} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
       ) : (
         <span className="poster-fallback">{(name || '?').trim().slice(0, 1)}</span>
       )}
