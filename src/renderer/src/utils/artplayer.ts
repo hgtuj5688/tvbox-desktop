@@ -2,6 +2,15 @@ import Artplayer from 'artplayer'
 import Hls from 'hls.js'
 import { isHls } from '@/utils/media'
 
+// Artplayer 5.4 的 .d.ts 漏声明了 switchUrl（运行时存在，见 dist/artplayer.mjs 的
+// switchMix）。这里补上：它会 pause → 换 url → 等 canplay → 按原播放状态恢复，
+// 并支持 hls.js 热切换，换集时用它保留全屏状态。
+declare module 'artplayer' {
+  interface Artplayer {
+    switchUrl(url: string): Promise<void>
+  }
+}
+
 /**
  * Artplayer 的构造被播放页（点播）和直播页共用，所以抽到这里。
  * 最容易踩的坑写在下面 createArt 里。
@@ -99,12 +108,16 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
   return new Artplayer({
     container: el,
     url: opts.url,
-    // type / customType / poster 都只在有值时才传。
+    // type / poster 都只在有值时才传。
     // Artplayer 的 option 校验器（artplayer.mjs 的 scheme 表）要求这几项必须是字符串，
     // 显式传 undefined 会直接抛 `'option.type' require 'string' type, but got 'undefined'`
     // 或 `'option.poster' ...`，而 React 没有错误边界时会把整棵组件树卸载 —— 整页白屏。
     ...(opts.poster ? { poster: opts.poster } : {}),
-    ...(hls ? { type: 'm3u8' as const, customType: { m3u8: makeM3u8Loader(opts.referer) } } : {}),
+    ...(hls ? { type: 'm3u8' as const } : {}),
+    // customType 始终注册 m3u8：换集热切换时，新一集的地址类型可能和首次不同
+    // （比如这集是直链、下集是 m3u8）。art.url setter 按新 url 的扩展名找 customType，
+    // 这里提前备好 hls loader，避免新集是 hls 却没有加载器。
+    customType: { m3u8: makeM3u8Loader(opts.referer) },
     autoplay: true,
     volume: 0.8,
     pip: true,
