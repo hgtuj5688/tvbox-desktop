@@ -2,7 +2,7 @@
 
 [![Release](https://img.shields.io/github/v/release/hgtuj5688/tvbox-desktop?label=%E4%B8%8B%E8%BD%BD&color=2563EB)](https://github.com/hgtuj5688/tvbox-desktop/releases/latest)
 [![License](https://img.shields.io/github/license/hgtuj5688/tvbox-desktop?color=16A34A)](LICENSE)
-
+这个项目基本不会更新了，因为作者时间现在不是很多，有些营销号也别瞎吹本身这个项目缺陷就很大例如清晰度很拉之类的
 纯白极简的 Windows 影视聚合客户端。吃安卓 TVBox 的配置订阅格式，用桌面端更好用的交互方式呈现。
 
 ![首页](shots/home.png)
