@@ -2,9 +2,13 @@ node_modules/
 out/
 dist/
 release/
+release-signed/
 *.log
 .DS_Store
 .vite/
 
 # 便携数据目录（配置源、站点覆盖、设置、浏览器缓存）
 data/
+
+# 本机自签名代码签名证书（私钥绝不入库；重装机器需重新生成并导入信任）
+build/cert/*
