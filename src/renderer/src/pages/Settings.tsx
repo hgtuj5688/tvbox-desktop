@@ -630,20 +630,46 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
               <span className="mono fs-12">{draft.accent}</span>
             </div>
           </div>
-          <div className="field" style={{ flex: '1 1 260px' }}>
-            <label>搜索结果过滤解说</label>
-            <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
-              <Switch
-                checked={draft.filterCommentary}
-                onChange={(next) => setDraft({ ...draft, filterCommentary: next })}
-              />
-              <span className="fs-13 text-2">
-                {draft.filterCommentary ? '隐藏解说 / 速看 / 混剪' : '全部显示'}
-              </span>
+            <div className="field" style={{ flex: '1 1 260px' }}>
+              <label>搜索结果过滤解说</label>
+              <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
+                <Switch
+                  checked={draft.filterCommentary}
+                  onChange={(next) => setDraft({ ...draft, filterCommentary: next })}
+                />
+                <span className="fs-13 text-2">
+                  {draft.filterCommentary ? '隐藏解说 / 速看 / 混剪' : '全部显示'}
+                </span>
+              </div>
+              <div className="field-hint">采集站常把「XX解说」「一口气看完」和正片放一起，默认挡掉</div>
             </div>
-            <div className="field-hint">采集站常把「XX解说」「一口气看完」和正片放一起，默认挡掉</div>
+            <div className="field" style={{ flex: '1 1 260px' }}>
+              <label>自动播放下一集</label>
+              <div className="hstack" style={{ paddingTop: 6, gap: 10 }}>
+                <Switch
+                  checked={draft.autoPlayNext}
+                  onChange={(next) => setDraft({ ...draft, autoPlayNext: next })}
+                />
+                <span className="fs-13 text-2">
+                  {draft.autoPlayNext ? '播完自动切下一集' : '播完后停住'}
+                </span>
+              </div>
+              <input
+                className="input"
+                type="number"
+                min={0}
+                max={60}
+                style={{ marginTop: 6, maxWidth: 140 }}
+                value={draft.autoPlayNextDelay}
+                onChange={(e) =>
+                  setDraft({ ...draft, autoPlayNextDelay: clampInt(e.target.value, 0, 60, 3) })
+                }
+              />
+              <div className="field-hint">
+                本集播完后等待几秒再切下一集（0 = 立即切换）。播放页上也可临时取消本次连播
+              </div>
+            </div>
           </div>
-        </div>
 
         <div className="field" style={{ marginTop: 8 }}>
           <label>User-Agent</label>

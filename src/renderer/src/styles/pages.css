@@ -1135,6 +1135,51 @@
   height: 100%;
 }
 
+/*
+ * 全屏时浮在画面上方的片名/集名。挂在 $player 内部（真全屏只渲染这个子树）。
+ * 显隐完全跟随 Artplayer 的控制栏：控制栏显示时淡入、自动隐藏时淡出。
+ * - 常驻透明度 0 + pointer-events none，不挡画面点击、不抢控制栏事件。
+ * - art-hover 是鼠标在画面内时控制栏的临时显示态；art-control-show 是
+ *   暂停/ended/loadstart 时的强制显示态，两者都要让标题露出来。
+ * - 只在全屏（真全屏 art-fullscreen 或网页全屏 art-fullscreen-web）时出现，
+ *   非全屏时上方已有 detail-head 显示片名，不重复。
+ */
+.player-fs-title {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 59; /* 略低于底部控制栏的 60 */
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 24px 42px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), transparent);
+  color: #fff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+.art-video-player.art-fullscreen.art-control-show .player-fs-title,
+.art-video-player.art-fullscreen.art-hover .player-fs-title,
+.art-video-player.art-fullscreen-web.art-control-show .player-fs-title,
+.art-video-player.art-fullscreen-web.art-hover .player-fs-title {
+  opacity: 1;
+}
+
+.player-fs-title-name {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.player-fs-title-ep {
+  font-size: 13px;
+  opacity: 0.82;
+}
+
 /* 非直链线路正在换地址时盖在播放器上的一句话 */
 .player-stage-note {
   position: absolute;
@@ -1148,6 +1193,46 @@
   font-size: 13px;
   text-align: center;
   padding: 0 24px;
+}
+
+/* 本集播完、自动连播倒计时浮层（盖在播放器右下角） */
+.player-auto-next {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+  max-width: min(80%, 340px);
+  padding: 12px 14px;
+  background: rgba(12, 14, 20, 0.92);
+  border: 1px solid var(--accent-border, rgba(255, 255, 255, 0.16));
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-3);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+
+.player-auto-next-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.player-auto-next-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.66);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.player-auto-next-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 /* 地址是怎么来的：解析接口换的、还是本来就读得出来 */

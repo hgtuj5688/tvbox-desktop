@@ -357,6 +357,10 @@ export interface AppSettings {
   sidebarCollapsed: boolean
   /** 搜索结果里隐藏「解说 / 速看 / 混剪」这类二创内容 */
   filterCommentary: boolean
+  /** 本集播完后自动切到下一集（播放页也可临时覆盖） */
+  autoPlayNext: boolean
+  /** 自动连播的倒计时秒数 */
+  autoPlayNextDelay: number
   externalPlayer: ExternalPlayerConfig
   window: { width: number; height: number }
   /** AI 剧情总结（DeepSeek） */
