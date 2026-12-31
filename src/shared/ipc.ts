@@ -38,6 +38,10 @@ export const IPC = {
   /** 体检一批线路（点开频道时懒体检 / 切分组时预热） */
   liveProbe: 'live:probe',
   liveClearHealth: 'live:clear-health',
+  liveFavorites: 'live:favorites',
+  liveToggleFavorite: 'live:toggle-favorite',
+  liveRecent: 'live:recent',
+  liveRecordRecent: 'live:record-recent',
 
   libraryGet: 'library:get',
   libraryToggleFavorite: 'library:toggle-favorite',

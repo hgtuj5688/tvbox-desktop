@@ -49,11 +49,12 @@
   "tvboxDesktop": {
     "home": {
       "sections": [
-        { "title": "电影 · 最近更新", "site": "dyttzy" },
+        { "title": "最新更新", "site": "ffzy" },
         { "title": "电影 · 动作片", "site": "ffzy", "typeId": 6 },
-        { "title": "电视剧 · 国产剧", "site": "lzi", "typeId": 13 },
-        { "title": "动漫 · 日本", "site": "guangsu", "typeId": 42 },
-        { "title": "综艺 · 最近更新", "site": "subo" }
+        { "title": "电视剧 · 国产剧", "site": "ffzy", "typeId": 13 },
+        { "title": "动漫 · 日本", "site": "ffzy", "typeId": 30 },
+        { "title": "综艺 · 大陆", "site": "ffzy", "typeId": 25 },
+        { "title": "纪录片", "site": "guangsu", "typeId": 24 }
       ]
     }
   }

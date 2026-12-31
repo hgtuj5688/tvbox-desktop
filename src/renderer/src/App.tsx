@@ -10,7 +10,8 @@ import { Search } from '@/pages/Search'
 import { Detail } from '@/pages/Detail'
 import { Player } from '@/pages/Player'
 import { Live } from '@/pages/Live'
-import { Library } from '@/pages/Library'
+import { Favorites } from '@/pages/Favorites'
+import { History } from '@/pages/History'
 import { Sites } from '@/pages/Sites'
 import { Settings } from '@/pages/Settings'
 import '@/styles/pages.css'
@@ -47,7 +48,8 @@ export default function App(): JSX.Element {
             <Route path="/detail/:siteKey/:vodId" element={<Detail />} />
             <Route path="/play/:siteKey/:vodId/:lineIndex/:epIndex" element={<Player />} />
             <Route path="/live" element={<Live />} />
-            <Route path="/library" element={<Library />} />
+            <Route path="/favorites" element={<Favorites />} />
+            <Route path="/history" element={<History />} />
             <Route path="/sites" element={<Sites />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={noSources ? <FirstRun /> : <Home />} />

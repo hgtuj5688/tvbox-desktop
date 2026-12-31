@@ -17,6 +17,8 @@ import type {
   LiveResult,
   LiveResolved,
   LiveHealth,
+  LiveFavorite,
+  LiveRecent,
   PlayerInfo,
   ParseInfo,
   ParseResult,
@@ -103,7 +105,13 @@ const api = {
       urls: string[],
       options?: { timeout?: number; force?: boolean }
     ): Promise<Record<string, LiveHealth>> => ipcRenderer.invoke(IPC.liveProbe, urls, options),
-    clearHealth: (): Promise<Record<string, LiveHealth>> => ipcRenderer.invoke(IPC.liveClearHealth)
+    clearHealth: (): Promise<Record<string, LiveHealth>> => ipcRenderer.invoke(IPC.liveClearHealth),
+    favorites: (): Promise<LiveFavorite[]> => ipcRenderer.invoke(IPC.liveFavorites),
+    toggleFavorite: (input: Omit<LiveFavorite, 'addedAt'>): Promise<LiveFavorite[]> =>
+      ipcRenderer.invoke(IPC.liveToggleFavorite, input),
+    recent: (): Promise<LiveRecent[]> => ipcRenderer.invoke(IPC.liveRecent),
+    recordRecent: (input: Omit<LiveRecent, 'at'>): Promise<LiveRecent[]> =>
+      ipcRenderer.invoke(IPC.liveRecordRecent, input)
   },
 
   library: {
@@ -116,7 +124,8 @@ const api = {
     record: (input: Omit<HistoryItem, 'updatedAt'>): Promise<void> =>
       ipcRenderer.invoke(IPC.libraryRecord, input),
     /** key 是归一化片名（HistoryGroup.key），会删掉这部片在所有源上的记录 */
-    removeHistory: (key: string): Promise<void> => ipcRenderer.invoke(IPC.libraryRemoveHistory, key),
+    removeHistory: (key: string): Promise<void> =>
+      ipcRenderer.invoke(IPC.libraryRemoveHistory, key),
     clearHistory: (): Promise<void> => ipcRenderer.invoke(IPC.libraryClearHistory)
   },
 

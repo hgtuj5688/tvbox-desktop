@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   userAgent: DEFAULT_UA,
   accent: '#2563EB',
   density: 'compact',
+  theme: 'system',
   sidebarCollapsed: false,
   // 采集站里「XX解说 / 一口气看完」这类二创短片和正片同名同封面，默认挡掉
   filterCommentary: true,

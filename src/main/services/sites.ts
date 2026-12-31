@@ -59,6 +59,11 @@ export async function getSites(): Promise<Site[]> {
   }
 
   out.sort((a, b) => {
+    // 可用性分层：正常启用 → 启用但不支持 → 已禁用（启用的排前面，禁用的沉底）
+    const ra = a.enabled && !a.unsupported ? 0 : a.enabled ? 1 : 2
+    const rb = b.enabled && !b.unsupported ? 0 : b.enabled ? 1 : 2
+    if (ra !== rb) return ra - rb
+    // 组内先按手动排序，再按名称拼音
     const oa = overrides[a.key]?.order ?? Number.MAX_SAFE_INTEGER
     const ob = overrides[b.key]?.order ?? Number.MAX_SAFE_INTEGER
     if (oa !== ob) return oa - ob

@@ -294,6 +294,30 @@ export interface LiveResolved {
   line?: string
 }
 
+/**
+ * 收藏的直播频道。频道已跨源按 `name` 合并成一张卡，所以用 name 当主键。
+ * 换订阅后同名频道照样能对上（只要名字一致）。
+ */
+export interface LiveFavorite {
+  name: string
+  group: string
+  logo?: string
+  addedAt: number
+}
+
+/** 最近看过的直播频道 */
+export interface LiveRecent {
+  name: string
+  group: string
+  at: number
+}
+
+/** 收藏 + 最近（上次看的频道就是 recent[0]）的合并快照 */
+export interface LivePersonal {
+  favorites: LiveFavorite[]
+  recent: LiveRecent[]
+}
+
 /** 收藏的一部影片。键是 `${siteKey}::${vodId}` */
 export interface FavoriteItem {
   siteKey: string
@@ -354,6 +378,8 @@ export interface AppSettings {
   userAgent: string
   accent: string
   density: 'comfortable' | 'compact'
+  /** 主题：跟随系统 / 浅色 / 深色 */
+  theme: 'system' | 'light' | 'dark'
   sidebarCollapsed: boolean
   /** 搜索结果里隐藏「解说 / 速看 / 混剪」这类二创内容 */
   filterCommentary: boolean

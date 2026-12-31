@@ -1,4 +1,4 @@
-import type { HomeSection, Site } from '@shared/types'
+import type { HomeSection, Site, Vod } from '@shared/types'
 import { asArray, buildCmsBrowseUrl, buildCmsUrl, isCmsOk } from './cms'
 import { fetchText, parseLooseJson } from './http'
 import { cmsItemToVod } from './search'
@@ -44,7 +44,7 @@ function matchSite(sites: Site[], ref: string): Site | undefined {
   )
 }
 
-/** 只对苹果CMS 类型的站点拉内容：网页规则站的「最近更新」得靠 HTML 规则，暂时不做 */
+/** 只对能直接拉列表的站点（苹果CMS）拉内容：网页规则站的「最近更新」得靠 HTML 规则，暂时不做 */
 function isCms(site: Site): boolean {
   return (site.type === 3 || site.type === 4) && site.enabled && !site.unsupported && !!site.api
 }
@@ -58,7 +58,8 @@ async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
 
   for (const source of sources) {
     if (!source.enabled) continue
-    const sections = getParsed(source.id)?.home?.sections ?? []
+    const parsed = getParsed(source.id)
+    const sections = parsed?.home?.sections ?? []
     for (const raw of sections) {
       const title = String(raw?.title ?? '').trim()
       const ref = String(raw?.site ?? '').trim()
@@ -70,7 +71,7 @@ async function buildPlan(): Promise<{ plans: Plan[]; missing: HomeSection[] }> {
           title: title || ref,
           origin: 'config',
           items: [],
-          error: `配置里写的影视源「${ref}」不在当前已启用的源里`
+          error: `配置里写的影视源「${ref}」这个站点不存在或已被禁用`
         })
         continue
       }
@@ -126,6 +127,7 @@ async function loadSection(plan: Plan): Promise<HomeSection> {
     siteName: plan.site.name
   }
   try {
+    let items: Vod[]
     // ac=detail 会连 vod_play_url 一起带回来，点进详情就不用再请求一次
     const url = plan.typeId
       ? buildCmsBrowseUrl(plan.site, 'detail', [plan.typeId], 1)
@@ -136,7 +138,7 @@ async function loadSection(plan: Plan): Promise<HomeSection> {
       const msg = String((payload as Record<string, unknown>)?.msg ?? '') || 'code 非成功'
       return { ...base, items: [], error: `接口返回异常：${msg}` }
     }
-    const items = asArray<Record<string, unknown>>((payload as Record<string, unknown>)?.list)
+    items = asArray<Record<string, unknown>>((payload as Record<string, unknown>)?.list)
       .slice(0, LIMIT)
       .map((item) => cmsItemToVod(item, plan.site))
     if (!items.length) return { ...base, items: [], error: '这一个内容位没有返回数据' }

@@ -819,6 +819,7 @@ function applyTheme(settings: AppSettings): void {
     root.style.setProperty('--accent-hover', shade(settings.accent, -12))
   }
   root.dataset.density = settings.density
+  root.dataset.theme = settings.theme
 }
 
 /** 简单调暗/调亮 hex 颜色 */

@@ -13,6 +13,8 @@ export function Sidebar(): JSX.Element {
   const collapsed = useApp((s) => s.settings?.sidebarCollapsed ?? false)
   const sites = useApp((s) => s.sites)
   const sources = useApp((s) => s.sources)
+  const favorites = useApp((s) => s.favorites)
+  const history = useApp((s) => s.history)
   const updateSettings = useApp((s) => s.updateSettings)
 
   const enabledSites = sites.filter((s) => s.enabled && !s.unsupported).length
@@ -21,7 +23,8 @@ export function Sidebar(): JSX.Element {
     { to: '/', label: '首页', icon: 'home' },
     { to: '/search', label: '分类浏览', icon: 'grid' },
     { to: '/live', label: '电视直播', icon: 'live' },
-    { to: '/library', label: '收藏与历史', icon: 'star' },
+    { to: '/favorites', label: '收藏', icon: 'star', count: favorites.length || undefined },
+    { to: '/history', label: '观看历史', icon: 'clock', count: history.length || undefined },
     { to: '/sites', label: '影视源', icon: 'layers', count: enabledSites },
     { to: '/settings', label: '设置', icon: 'settings', count: sources.length || undefined }
   ]

@@ -5,6 +5,7 @@ import { Poster } from '@/components/Poster'
 import { Icon } from '@/components/icons'
 import { detailKey, findSourceGroup, libraryKey, toFavoriteInput, useApp } from '@/store/useApp'
 import { pickPlayableLine } from '@/utils/media'
+import type { FavoriteItem } from '@shared/types'
 
 /** 从列表页/收藏/历史里先凑出来的一份「已知信息」，用来把详情页的头几秒填满 */
 interface PreviewInfo {
@@ -43,7 +44,10 @@ export function Detail(): JSX.Element {
   const key = detailKey(siteKey, vodId)
   const detail = details[key]
   const site = sites.find((s) => s.key === siteKey)
-  const favorited = favorites.some((f) => libraryKey(f.siteKey, f.vodId) === libraryKey(siteKey, vodId))
+
+  const favorited = favorites.some(
+    (f) => libraryKey(f.siteKey, f.vodId) === libraryKey(siteKey, vodId)
+  )
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -273,10 +277,16 @@ export function Detail(): JSX.Element {
                 disabled={favoriteBusy}
                 onClick={() => {
                   setFavoriteBusy(true)
-                  void toggleFavorite(toFavoriteInput(detail)).finally(() => setFavoriteBusy(false))
+                  const input = toFavoriteInput(detail)
+                  void toggleFavorite(input).finally(() => setFavoriteBusy(false))
                 }}
               >
-                <Icon name="star" size={15} />
+                <Icon
+                  name="star"
+                  size={15}
+                  filled={favorited}
+                  color={favorited ? 'var(--warn)' : undefined}
+                />
                 {favorited ? '已收藏' : '收藏'}
               </button>
               <span className="text-3 fs-12">

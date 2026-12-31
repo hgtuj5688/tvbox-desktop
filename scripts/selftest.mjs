@@ -13,6 +13,7 @@
  * 依赖：samples/selftest-config.json
  */
 import { createStub, listen, state, BASE, MEDIA, MEDIA_2, DEAD_MEDIA, POSTER_1, POSTER_2 } from './stub-server.mjs'
+import { fileURLToPath } from 'node:url'
 
 const DETAIL_URL = `${BASE}/detail/1`
 
@@ -174,7 +175,7 @@ for (const sid of JSON.parse(await evalJs('window.api.sources.list().then(l => J
   await evalJs(`window.api.sources.remove(${JSON.stringify(sid)})`)
 }
 const added = await evalJs(
-  `window.api.sources.add({ name: '本地自检', url: ${JSON.stringify(new URL('../samples/selftest-config.json', import.meta.url).pathname.slice(1))}, kind: 'file' }).then(s => JSON.stringify(s))`
+  `window.api.sources.add({ name: '本地自检', url: ${JSON.stringify(fileURLToPath(new URL('../samples/selftest-config.json', import.meta.url)))}, kind: 'file' }).then(s => JSON.stringify(s))`
 )
 const sourceId = JSON.parse(added).id
 const synced = JSON.parse(
@@ -262,6 +263,10 @@ check(
   true
 )
 
+// 搜索是并发的，state.lastHeaders 只会留下「最后一个到达桩的请求」，用它断言
+// 自定义 header 会随请求到达顺序漂移。这里改看 headersLog：搜索阶段里 self_cms_bad
+// 那条请求只要带上了 x-self-test 就说明透传正确，与并发顺序无关。
+state.headersLog.length = 0
 const search = JSON.parse(
   await evalJs(
     `window.api.search.run('自检', { sites: ['self_cms_base','self_cms_tpl','self_html_ok','self_html_bad','self_cms_bad'] })
@@ -289,7 +294,7 @@ check('选择器失效站点如实报错', byKey.self_html_bad?.ok, false)
 check('进度事件推了 5 次', seen.length, 5)
 check('最后一次进度是 5/5', `${seen.at(-1)?.done}/${seen.at(-1)?.total}`, '5/5')
 check('进度事件带站点标识', typeof seen.at(-1)?.site, 'string')
-check('搜索请求带上了站点自定义请求头', state.lastHeaders?.['x-self-test'], '1')
+check('搜索请求带上了站点自定义请求头', state.headersLog.some((r) => r.path === '/api-bad.php/provide/vod' && r.headers?.['x-self-test'] === '1'), true)
 
 const cmsDetail = JSON.parse(
   await evalJs(

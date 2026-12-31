@@ -2,13 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IPC } from '@shared/ipc'
-import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, SearchOptions, SearchResponse } from '@shared/types'
+import type { AiFrame, AiSummaryInput, AppInfo, FavoriteItem, HistoryItem, LiveFavorite, LiveRecent, SearchOptions, SearchResponse } from '@shared/types'
 import { getVodDetail } from './services/detail'
 import { summarizeEpisode, summarizeEpisodeVisual } from './services/ai'
 import { browseCategory, clearCategoryCache, listCategories } from './services/category'
 import { clearHomeCache, listHomeSections } from './services/home'
 import { clearLiveCache, loadLive } from './services/live'
 import { clearHealth, getHealth, probeLines } from './services/liveHealth'
+import { listFavorites, listRecent, recordRecent, toggleFavorite as toggleLiveFavorite } from './services/livePersonal'
 import { headersFor, resolveRoomUrl } from './services/streamResolve'
 import {
   clearFavorites,
@@ -243,6 +244,14 @@ function registerIpc(): void {
     probeLines(Array.isArray(urls) ? urls : [], options ?? {})
   )
   ipcMain.handle(IPC.liveClearHealth, () => clearHealth())
+  ipcMain.handle(IPC.liveFavorites, () => listFavorites())
+  ipcMain.handle(IPC.liveToggleFavorite, (_e, input: Omit<LiveFavorite, 'addedAt'>) =>
+    toggleLiveFavorite(input)
+  )
+  ipcMain.handle(IPC.liveRecent, () => listRecent())
+  ipcMain.handle(IPC.liveRecordRecent, (_e, input: Omit<LiveRecent, 'at'>) =>
+    recordRecent(input)
+  )
 
   ipcMain.handle(IPC.libraryGet, () => getLibrary())
   ipcMain.handle(IPC.libraryToggleFavorite, (_e, input: Omit<FavoriteItem, 'addedAt'>) =>

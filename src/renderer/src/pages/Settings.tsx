@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { NavLink } from 'react-router-dom'
 import type { AppSettings, ConfigSource, ParseInfo, ParseTestResult, PlayerInfo } from '@shared/types'
+import { SITE_TYPE_LABEL } from '@shared/siteLabels'
 import { useApp } from '@/store/useApp'
 import { Switch } from '@/components/Switch'
 import { Icon } from '@/components/icons'
@@ -260,6 +261,7 @@ export function Settings(): JSX.Element {
 
         <ParseSettingsSection />
         {settings ? <GeneralSettings settings={settings} onPatch={updateSettings} /> : null}
+        <SystemStatusSection />
         {settings ? <AiSettingsSection settings={settings} onPatch={updateSettings} /> : null}
 
         <section className="section">
@@ -556,6 +558,110 @@ function ParseSettingsSection(): JSX.Element {
   )
 }
 
+/** 系统状态：配置源 / 影视源的统计与健康概览（从首页收进来，避免首页变成运维面板） */
+function SystemStatusSection(): JSX.Element {
+  const sources = useApp((s) => s.sources)
+  const sites = useApp((s) => s.sites)
+
+  const stats = useMemo(() => {
+    const usable = sites.filter((s) => s.enabled && !s.unsupported)
+    const searchable = usable.filter((s) => s.searchable)
+    const tested = sites.filter((s) => typeof s.health === 'number' && s.health >= 0)
+    const avg = tested.length
+      ? Math.round(tested.reduce((sum, s) => sum + (s.health ?? 0), 0) / tested.length)
+      : 0
+    return { usable: usable.length, searchable: searchable.length, avg, tested: tested.length }
+  }, [sites])
+
+  const lastSync = sources.reduce((max, s) => Math.max(max, s.lastSync), 0)
+
+  return (
+    <section className="section">
+      <div className="section-head">
+        <div className="section-title">系统状态</div>
+        <div className="section-more">最近同步：{relativeTime(lastSync)}</div>
+      </div>
+
+      <div className="stat-grid">
+        <div className="stat">
+          <div className="stat-label">配置源</div>
+          <div className="stat-value">
+            {sources.length}
+            <small>个 / 启用 {sources.filter((s) => s.enabled).length}</small>
+          </div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">影视源总数</div>
+          <div className="stat-value">
+            {sites.length}
+            <small>个</small>
+          </div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">可用影视源</div>
+          <div className="stat-value">
+            {stats.usable}
+            <small>其中可搜索 {stats.searchable}</small>
+          </div>
+        </div>
+        <div className="stat">
+          <div className="stat-label">平均响应</div>
+          <div className="stat-value" style={{ color: stats.avg ? 'var(--success)' : undefined }}>
+            {stats.avg || '—'}
+            <small>{stats.avg ? 'ms' : `已测 ${stats.tested} 个`}</small>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel" style={{ marginTop: 12 }}>
+        <div className="list">
+          {sources.map((source) => (
+            <div className="list-row" key={source.id}>
+              <span className={`dot ${source.error ? 'bad' : source.lastSync ? 'ok' : ''}`} />
+              <div className="list-row-main">
+                <div className="list-row-title">{source.name}</div>
+                <div className="list-row-sub">
+                  {source.kind === 'url' ? source.url : `本地文件 · ${source.url}`}
+                </div>
+              </div>
+              {source.error ? (
+                <span className="tag tag-danger" title={source.error}>
+                  同步失败
+                </span>
+              ) : null}
+              <span className="tag tag-outline">{source.siteCount} 站</span>
+              <span className="tag tag-outline">{source.liveCount} 直播</span>
+              <span className="tag tag-outline">{source.parseCount} 解析</span>
+              <span className="fs-12 text-3 nowrap">{relativeTime(source.lastSync)}</span>
+            </div>
+          ))}
+          {!sources.length ? (
+            <div className="empty" style={{ padding: 24 }}>
+              <div className="empty-desc">还没有配置源。</div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="stat-grid" style={{ marginTop: 12 }}>
+        {([3, 1, 4, 0, 2] as const).map((type) => {
+          const group = sites.filter((s) => s.type === type)
+          if (!group.length) return null
+          return (
+            <div className="stat" key={type}>
+              <div className="stat-label">{SITE_TYPE_LABEL[type]}</div>
+              <div className="stat-value">
+                {group.length}
+                <small>启用 {group.filter((s) => s.enabled).length}</small>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
   const [draft, setDraft] = useState<AppSettings>(settings)
   useEffect(() => setDraft(settings), [settings])
@@ -615,6 +721,18 @@ function GeneralSettings({ settings, onPatch }: GeneralProps): JSX.Element {
             >
               <option value="compact">紧凑（推荐，信息更多）</option>
               <option value="comfortable">宽松</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>主题</label>
+            <select
+              className="input"
+              value={draft.theme}
+              onChange={(e) => setDraft({ ...draft, theme: e.target.value as AppSettings['theme'] })}
+            >
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
             </select>
           </div>
           <div className="field" style={{ flex: '0 0 140px' }}>
