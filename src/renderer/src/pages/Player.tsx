@@ -417,6 +417,7 @@ export function Player(): JSX.Element {
   const prev = epIndex > 0 ? epIndex - 1 : -1
   const next = epIndex < episodes.length - 1 ? epIndex + 1 : -1
   const goTo = (index: number): void => {
+    // 切集用 replace：后退键回到详情页 / 上一页，而不是一集一集往回退
     navigate(
       `/play/${encodeURIComponent(siteKey)}/${encodeURIComponent(vodId)}/${lineIndex}/${index}`,
       { replace: true }

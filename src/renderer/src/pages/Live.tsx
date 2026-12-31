@@ -57,7 +57,7 @@ export function Live(): JSX.Element {
   /** 已经交给主进程探过的地址，避免每次切分组都重探一遍 */
   const warmedRef = useRef<Set<string>>(new Set())
 
-  // 收藏 / 最近观看 / 只看可用 / 全量体检
+  // 频道收藏 / 最近观看 / 列表筛选 / 体检状态
   const [favorites, setFavorites] = useState<LiveFavorite[]>([])
   const [recent, setRecent] = useState<LiveRecent[]>([])
   const [onlyAlive, setOnlyAlive] = useState(false)
@@ -77,7 +77,7 @@ export function Live(): JSX.Element {
     void loadLive()
   }, [loadLive])
 
-  // 读收藏和最近观看（挂在 localStorage 里，进页面拉一次）
+  // 从主进程拉取收藏与最近观看（进页面只拉一次）
   useEffect(() => {
     void window.api.live.favorites().then(setFavorites).catch(() => undefined)
     void window.api.live.recent().then(setRecent).catch(() => undefined)
@@ -120,7 +120,7 @@ export function Live(): JSX.Element {
       .catch(() => undefined)
   }, [live])
 
-  // 分组默认落在第一个（频道最多的那个原始分组）
+  // 未选分组（或所选分组已不存在）时，默认落在第一个分组
   useEffect(() => {
     if (!groups.length) return
     if (group && displayGroups.some((g) => g.name === group)) return
@@ -189,25 +189,22 @@ export function Live(): JSX.Element {
 
   // 后台自动全量体检：一进页面就慢慢把全部线路探完，不用手动点。
   // 分批 + 批间延迟，不抢前台渲染，也不把同一条 CDN 打限速。
-  // warmedRef 去重 —— 上面 warm 已经标记过的（当前分组前 60）会自动跳过。
+  // 每批都按 warmedRef 现取，warm 已经标记过的（当前分组前 60）会自动跳过。
   useEffect(() => {
     if (!allChannels.length) return
     const allUrls = [...new Set(allChannels.flatMap((c) => c.urls.map((u) => u.url)))].filter(isHttpUrl)
-    const pending = allUrls.filter((u) => !warmedRef.current.has(u))
-    if (!pending.length) return
+    if (!allUrls.some((u) => !warmedRef.current.has(u))) return
     let cancelled = false
-    let idx = 0
     let timer: ReturnType<typeof setTimeout> | null = null
 
     const step = async (): Promise<void> => {
       if (cancelled) return
-      if (idx >= pending.length) {
+      const batch = allUrls.filter((u) => !warmedRef.current.has(u)).slice(0, 30)
+      if (!batch.length) {
         setAutoFull(false)
         return
       }
-      const batch = pending.slice(idx, idx + 30)
       for (const u of batch) warmedRef.current.add(u)
-      idx += 30
       const next = await probe(batch)
       if (!next || cancelled) {
         setAutoFull(false)

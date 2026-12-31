@@ -132,7 +132,7 @@ export const DETAIL_EXTRA = {
   vod_play_url: PLAY_URL
 }
 
-/** 最近一次请求的请求头，用于断言自定义 header 透传 */
+/** 请求记录：lastHeaders 是最近一次请求头，headersLog 累积每次请求（并发搜索时断言自定义 header 透传用） */
 export const state = { lastHeaders: null, headersLog: [], lastTypes: [], lastPage: 0, classHits: 0, pageCalls: [], typeCalls: [] }
 
 /**

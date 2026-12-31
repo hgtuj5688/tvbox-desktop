@@ -1,4 +1,4 @@
-import type { LiveFavorite, LivePersonal, LiveRecent } from '@shared/types'
+import type { LiveFavorite, LiveRecent } from '@shared/types'
 import { readStore, writeStore } from './store'
 
 /**
@@ -51,9 +51,4 @@ export async function recordRecent(input: Omit<LiveRecent, 'at'>): Promise<LiveR
   const trimmed = list.slice(0, MAX_RECENT)
   writeStore(RECENT, trimmed)
   return trimmed
-}
-
-export async function getPersonal(): Promise<LivePersonal> {
-  const [favorites, recent] = await Promise.all([listFavorites(), listRecent()])
-  return { favorites, recent }
 }

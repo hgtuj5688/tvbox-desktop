@@ -162,7 +162,8 @@ console.log('\n[1/13] 六个路由都能渲染出标题')
 for (const [hash, title] of [
   ['#/search', '分类浏览'],
   ['#/live', '电视直播'],
-  ['#/library', '收藏与历史'],
+  ['#/favorites', '收藏'],
+  ['#/history', '观看历史'],
   ['#/sites', '影视源'],
   ['#/settings', '设置']
 ]) {
@@ -225,13 +226,27 @@ await evalJs('location.reload()')
 await sleep(2500)
 check('影视源页渲染 5 行', (await goto('#/sites')).rows, 5)
 await goto('#/')
-check('首页标题', await evalJs("document.querySelector('h1')?.textContent ?? ''"), 'TVBox Desktop')
 check(
-  '首页统计卡有 6 张',
-  await evalJs("document.querySelectorAll('.stat').length"),
-  6
+  '首页有 Hero 标题（推荐片名或欢迎标题）',
+  await evalJs("(document.querySelector('h1')?.textContent ?? '').trim().length > 0"),
+  true
 )
-check('里程碑 5 个', await evalJs("document.querySelectorAll('.milestone').length"), 5)
+check(
+  '首页 Hero 有操作按钮',
+  await evalJs("document.querySelectorAll('.hero-actions .btn').length"),
+  (v) => v >= 2
+)
+await goto('#/settings', '设置')
+check(
+  '设置页有系统状态统计卡',
+  await evalJs("document.querySelectorAll('.stat-grid .stat').length"),
+  (v) => v >= 4
+)
+check(
+  '设置页有主题选择',
+  await evalJs("[...document.querySelectorAll('.field > label')].some((e) => e.textContent.trim() === '主题')"),
+  true
+)
 const errorsBeforeUi = pageErrors.length
 check('M1 阶段没有 JS 异常 / console.error', pageErrors, [])
 
@@ -662,7 +677,7 @@ check('切到自检卫视分组只剩 1 个频道', multi, 1)
 check(
   '同名频道跨源合并成 2 条线路',
   await evalJs("document.querySelector('.live-channel-lines')?.textContent ?? ''"),
-  '2 线'
+  (v) => /^2(\/2)? 线$/.test(String(v))
 )
 
 await evalJs("document.querySelector('.live-channel').click()")
@@ -728,7 +743,7 @@ check(
   await evalJs("[...document.querySelectorAll('.live-channels-head button')].map((b) => b.textContent.trim())"),
   (v) => String(v).includes('显示 1 个不可用')
 )
-await evalJs("document.querySelector('.live-channels-head button')?.click()")
+await evalJs("[...document.querySelectorAll('.live-channels-head button')].find((b) => b.textContent.includes('显示'))?.click()")
 check(
   '点开后能看到被藏起来的频道，并标成不可用',
   await waitFor("document.querySelectorAll('.live-channel.is-dead').length", (v) => v >= 1, 8000),
@@ -810,19 +825,22 @@ check(
   { ep: '自检第02集', line: 0, ep2: 1, name: '自检影片甲' }
 )
 
-await goto('#/library', '收藏与历史')
+await goto('#/favorites', '收藏')
 check('收藏页显示 1 张收藏卡', await evalJs("document.querySelectorAll('.vod-card').length"), 1)
 check(
-  '收藏页副标题报出收藏数与历史数',
+  '收藏页副标题报出收藏数',
   await evalJs("document.querySelector('.page-sub')?.textContent ?? ''"),
-  (v) => /收藏 1 部/.test(String(v)) && /观看记录 1 条/.test(String(v))
+  (v) => /收藏 1 部/.test(String(v))
 )
 
-await evalJs(
-  "[...document.querySelectorAll('.chips .chip')].find(c => c.textContent.includes('观看历史')).click()"
-)
+await goto('#/history', '观看历史')
 const histRows = await waitFor("document.querySelectorAll('.history-row').length", (v) => v >= 1)
 check('历史栏列出 1 条记录', histRows, 1)
+check(
+  '历史页副标题报出记录数',
+  await evalJs("document.querySelector('.page-sub')?.textContent ?? ''"),
+  (v) => /观看记录 1 条/.test(String(v))
+)
 check(
   '历史行里有继续观看按钮',
   await evalJs(
@@ -836,7 +854,7 @@ await goto('#/', '')
 check('首页出现继续观看区块', await evalJs("document.querySelectorAll('.continue-card').length"), 1)
 
 // 取消收藏，确认能回到 0
-await goto('#/library', '收藏与历史')
+await goto('#/favorites', '收藏')
 await evalJs("document.querySelector('.vod-card .btn-ghost')?.click()")
 const afterRemove = await waitFor("document.querySelectorAll('.vod-card').length", (v) => v === 0)
 check('取消收藏后收藏清零', afterRemove, 0)
@@ -860,10 +878,7 @@ check(
   (v) => v.n === 2 && v.src === 'self_cms_base,self_cms_tpl'
 )
 
-await goto('#/library', '收藏与历史')
-await evalJs(
-  "[...document.querySelectorAll('.chips .chip')].find(c => c.textContent.includes('观看历史')).click()"
-)
+await goto('#/history', '观看历史')
 const srcChips = await waitFor("document.querySelectorAll('.history-sources .chip').length", (v) => v === 2)
 check('历史行上给出两个源可以切换', srcChips, 2)
 check('两个源时历史仍然只有一行', await evalJs("document.querySelectorAll('.history-row').length"), 1)
@@ -1090,7 +1105,7 @@ check(
 
 // 界面：首页得真的把内容位画出来。写错的第三条没有内容、只有一行错误文字，
 // 所以只有两行 .home-row —— 这本身就说明错误的那条没把别人带坏。
-await goto('#/', 'TVBox Desktop')
+await goto('#/', '')
 await sleep(600)
 const homeDom = JSON.parse(
   await evalJs(

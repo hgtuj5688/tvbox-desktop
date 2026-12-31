@@ -312,12 +312,6 @@ export interface LiveRecent {
   at: number
 }
 
-/** 收藏 + 最近（上次看的频道就是 recent[0]）的合并快照 */
-export interface LivePersonal {
-  favorites: LiveFavorite[]
-  recent: LiveRecent[]
-}
-
 /** 收藏的一部影片。键是 `${siteKey}::${vodId}` */
 export interface FavoriteItem {
   siteKey: string

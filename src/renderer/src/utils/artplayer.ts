@@ -185,7 +185,11 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
   // 全屏快捷键：F = 应用内全屏（网页全屏，fullscreenWeb，视频铺满窗口盖住
   // 侧栏顶栏）；Enter = 屏幕全屏（真正的全屏，浏览器原生 requestFullscreen，
   // 视频铺满整个显示器）；Esc 退出。
+  // 输入框 / 可编辑区域里打字时不抢快捷键（如 AI 总结的提问框）。
   const onKey = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null
+    const tag = target?.tagName?.toUpperCase() ?? ''
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
     if (e.key === 'f' || e.key === 'F') {
       e.preventDefault()
       art.fullscreenWeb = !art.fullscreenWeb
