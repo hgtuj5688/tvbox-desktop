@@ -39,9 +39,8 @@
     "vite": "^7.3.6"
   },
   "allowScripts": {
-    "electron@44.12.2": true,
+    "electron@44.4.5": true,
     "esbuild@0.25.12": true,
-    "esbuild@0.28.2": true,
-    "electron-winstaller@5.4.0": true
+    "esbuild@0.28.2": true
   }
 }
