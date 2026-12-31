@@ -181,23 +181,34 @@ interface IconProps {
   size?: number
   className?: string
   strokeWidth?: number
+  /** 实心填充（filled=true 时 fill=currentColor、去掉描边），用于「已收藏」等点亮态 */
+  filled?: boolean
+  /** 覆盖图标颜色（影响 currentColor），如金色星 */
+  color?: string
 }
 
-export function Icon({ name, size = 18, className, strokeWidth = 1.6 }: IconProps): JSX.Element {
+export function Icon({
+  name,
+  size = 18,
+  className,
+  strokeWidth = 1.6,
+  filled = false,
+  color,
+}: IconProps): JSX.Element {
   return (
     <svg
       className={className}
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke={filled ? 'none' : 'currentColor'}
       strokeWidth={strokeWidth}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       focusable="false"
-      style={{ display: 'block', flex: '0 0 auto' }}
+      style={{ display: 'block', flex: '0 0 auto', ...(color ? { color } : {}) }}
     >
       {PATHS[name]}
     </svg>

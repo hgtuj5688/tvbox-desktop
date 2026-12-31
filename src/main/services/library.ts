@@ -113,7 +113,9 @@ export async function clearFavorites(): Promise<void> {
  * position 0 / duration 0 的记录。如果无条件覆盖，进度条就会永远显示不出来。
  * 只有在同一集的进度确实是新的（拿到了有效时长）时才覆盖进度。
  */
-export async function recordHistory(input: Omit<HistoryItem, 'updatedAt'>): Promise<void> {
+export async function recordHistory(
+  input: Omit<HistoryItem, 'updatedAt'>
+): Promise<void> {
   const key = itemKey(input.siteKey, input.vodId)
   const list = await readHistory()
   const idx = list.findIndex((h) => itemKey(h.siteKey, h.vodId) === key)

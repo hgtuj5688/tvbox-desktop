@@ -278,7 +278,9 @@ async function loadClasses(site: Site): Promise<SiteClass[]> {
 
 /** 汇总各站点的分类，按「大类 → 子分类」归并后返回目录 */
 export async function listCategories(): Promise<CategoryBucket[]> {
-  const sites = (await getSites()).filter((s) => s.enabled && (s.type === 3 || s.type === 4))
+  const sites = (await getSites()).filter(
+    (s) => s.enabled && (s.type === 3 || s.type === 4)
+  )
   const trees = await Promise.all(
     sites.map(async (site) => ({ site, classes: await loadClasses(site) }))
   )
@@ -396,7 +398,11 @@ function interleave(lists: Vod[][]): Vod[] {
  * 打开某个大类（可选某个子分类）的一页。
  * `sub` 传空串表示「全部」，这时会把该大类下**每个**子分类都查一遍再合并。
  */
-export async function browseCategory(bucket: string, sub = '', page = 1): Promise<CategoryPage> {
+export async function browseCategory(
+  bucket: string,
+  sub = '',
+  page = 1
+): Promise<CategoryPage> {
   const categories = await listCategories()
   const target = categories.find((c) => c.name === bucket)
   if (!target) throw new Error(`没有找到「${bucket}」这个分类`)

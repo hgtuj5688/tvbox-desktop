@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Site, SiteType } from '@shared/types'
 import { SITE_TYPE_LABEL, SITE_TYPE_TAG } from '@shared/siteLabels'
 import { Switch } from '@/components/Switch'
@@ -21,6 +21,8 @@ export function Sites(): JSX.Element {
   const [onlyEnabled, setOnlyEnabled] = useState(false)
   const [testing, setTesting] = useState<Record<string, boolean>>({})
   const [health, setHealth] = useState<Record<string, { ok: boolean; text: string }>>({})
+  const [autoTest, setAutoTest] = useState(false)
+  const autoTestedRef = useRef(false)
 
   const sourceNames = useMemo(
     () => Array.from(new Set(sites.map((s) => s.sourceName))).sort(),
@@ -72,7 +74,67 @@ export function Sites(): JSX.Element {
     notify(`已测试 ${targets.length} 个站点`, 'success')
   }
 
+  // 后台自动测试：一进页面就静默测完所有启用站点，把失效的标出来，方便「禁用失效源」。
+  // 只跑一次（autoTestedRef 去重）；结果写回局部 health 与主进程持久化 health。
+  useEffect(() => {
+    if (!sites.length || autoTestedRef.current) return
+    autoTestedRef.current = true
+    const targets = sites.filter((s) => !s.unsupported && s.enabled)
+    if (!targets.length) return
+    let cancelled = false
+    setAutoTest(true)
+
+    const CONCURRENCY = 4
+    let failed = 0
+    const queue = [...targets]
+    const worker = async (): Promise<void> => {
+      while (queue.length && !cancelled) {
+        const site = queue.shift()!
+        try {
+          const result = await window.api.sites.test(site.key)
+          setHealth((h) => ({
+            ...h,
+            [site.key]: { ok: result.ok, text: result.ok ? `${result.ms}ms · ${result.message}` : result.message }
+          }))
+          if (!result.ok) failed++
+        } catch {
+          // 单个站点失败不影响整体
+        }
+      }
+    }
+
+    const run = async (): Promise<void> => {
+      await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()))
+      setAutoTest(false)
+      if (!cancelled && failed) {
+        notify(`后台测试完成：${targets.length} 个站点，${failed} 个失效，可用「禁用失效源」一键关掉`, 'warn')
+      }
+    }
+    void run()
+    return () => {
+      cancelled = true
+      setAutoTest(false)
+    }
+  }, [sites])
+
   const enabledKeys = filtered.filter((s) => s.enabled).map((s) => s.key)
+
+  // 「失效源」= 已启用但确认不可用：类型不支持（桌面端跑不了）/ 刚测失败 / 历史测失败。
+  // 未测试过的不算失效（没有证据，不误禁）。
+  const failedKeys = filtered
+    .filter((s) => {
+      if (!s.enabled) return false
+      if (s.unsupported) return true
+      const h = health[s.key]
+      if (h) return !h.ok
+      return typeof s.health === 'number' && s.health < 0
+    })
+    .map((s) => s.key)
+
+  async function disableFailed(): Promise<void> {
+    await setSitesEnabled(failedKeys, false)
+    notify(`已禁用 ${failedKeys.length} 个失效站点`, 'success')
+  }
 
   if (!sites.length) {
     return (
@@ -103,11 +165,31 @@ export function Sites(): JSX.Element {
           </div>
         </div>
         <div className="page-actions">
+          {autoTest ? (
+            <span className="page-actions-note">
+              <span className="spin" />
+              后台测试中…
+            </span>
+          ) : null}
           <button type="button" className="btn btn-sm" onClick={() => void refreshSites()}>
             <Icon name="refresh" size={14} /> 刷新列表
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => void testAllVisible()}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void testAllVisible()}
+            disabled={autoTest}
+          >
             <Icon name="check" size={14} /> 测试当前列表
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void disableFailed()}
+            disabled={!failedKeys.length}
+            title="一键禁用已确认失效的站点（类型不支持 / 测试失败 / 历史失败）"
+          >
+            禁用失效源{failedKeys.length ? ` (${failedKeys.length})` : ''}
           </button>
           <button
             type="button"

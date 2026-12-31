@@ -92,11 +92,36 @@ export interface ArtOptions {
   poster?: string
   /** 直播源通常没有时长/倍速的意义 */
   live?: boolean
+  /** 上一集 / 下一集（点播才有），传了才会在底部控制栏加切集按钮 */
+  onPrev?: () => void
+  onNext?: () => void
+  canPrev?: boolean
+  canNext?: boolean
 }
 
 export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
+  // ArtPlayer 用模块级静态数组 instances 追踪所有实例。换集 / StrictMode 双调
+  // 的复杂时序下，旧实例的 destroy 可能没来得及从数组移除，同一个容器再 new
+  // 会直接抛 "Cannot mount multiple instances on the same dom element"。这里
+  // 防御性清理：同容器上残留的实例先销毁再重建（先收集再逐个 destroy，避免
+  // 边遍历边 splice）。
+  const Ctor = Artplayer as unknown as { instances?: Artplayer[] }
+  const stale = (Ctor.instances ?? []).filter(
+    (ins) =>
+      (ins as unknown as { template?: { $container?: Element } }).template?.$container === el
+  )
+  for (const ins of stale) ins.destroy(false)
+
+  // 修复「网页全屏下切屏幕全屏只退网页全屏」：Artplayer 默认 FULLSCREEN_WEB_IN_BODY=true，
+  // 网页全屏时把 $player 移到 document.body。切屏幕全屏时 requestFullscreen 成功后，
+  // fullscreenchange 回调里 state="fullscreen" 会先退网页全屏、把 $player 移回容器，
+  // DOM 位置突变让 Chromium 立即 exitFullscreen —— 表现为全屏没进去、网页全屏也退了。
+  // 关掉移动后，网页全屏靠 .art-fullscreen-web 的 position:fixed 铺满（.player-stage
+  // 无 transform，fixed 不受其 overflow:hidden 裁剪），切换时不动 DOM，全屏可正常进入。
+  ;(Artplayer as unknown as { FULLSCREEN_WEB_IN_BODY?: boolean }).FULLSCREEN_WEB_IN_BODY = false
+
   const hls = isHls(opts.url)
-  return new Artplayer({
+  const art = new Artplayer({
     container: el,
     url: opts.url,
     // type / customType / poster 都只在有值时才传。
@@ -120,4 +145,70 @@ export function createArt(el: HTMLDivElement, opts: ArtOptions): Artplayer {
     lang: 'zh-CN',
     moreVideoAttr: opts.referer ? { crossOrigin: 'anonymous' } : {}
   })
+
+  // ArtPlayer 内置快捷键（←/→/空格/↑/↓）要「点一下画面」才会激活：它的
+  // isFocus 是 document:click 命中的标记，不是 DOM focus。这里创建后直接置为
+  // 聚焦态，进页面就能用方向键，不用先点画面。
+  ;(art as unknown as { isFocus: boolean }).isFocus = true
+
+  // 底部控制栏加「上一集 / 下一集」：ArtPlayer 是通用播放器没有剧集概念，
+  // 全屏时页面布局（player-bar 那一排按钮）被盖住，切集按钮要补到播放器
+  // 自己的控制栏里，全屏（应用内 / 屏幕）时鼠标移到底部就能看到。
+  if (opts.onPrev || opts.onNext) {
+    const skipPrev = '<svg xmlns="http://www.w3.org/2000/svg" height="22" width="22" viewBox="0 0 22 22"><path d="M4 3h2v16H4zm4 8l11 8V3z"/></svg>'
+    const skipNext = '<svg xmlns="http://www.w3.org/2000/svg" height="22" width="22" viewBox="0 0 22 22"><path d="M3 19l11-8L3 3v16zm13 0h3V3h-3z"/></svg>'
+    // ArtPlayer 的 controls.add 在 option.disable 为 true 时直接不渲染（源码
+    // L781 `if (!this.$parent || !this.name || option.disable) return`），做不了
+    // 「渲染但禁用」的置灰态；所以这里始终渲染，不可用时用透明度表示不可点。
+    art.controls.add({
+      name: 'prev-episode',
+      position: 'left',
+      html: skipPrev,
+      tooltip: '上一集',
+      click: () => opts.onPrev?.()
+    })
+    art.controls.add({
+      name: 'next-episode',
+      position: 'left',
+      html: skipNext,
+      tooltip: '下一集',
+      click: () => opts.onNext?.()
+    })
+    // ArtPlayer 的 Control.add 没有 return super.add()，返回值恒为 undefined，
+    // 拿不到按钮引用；按它给按钮生成的 `art-control-{name}` class 反查。
+    const prevBtn = el.querySelector<HTMLElement>('.art-control-prev-episode')
+    const nextBtn = el.querySelector<HTMLElement>('.art-control-next-episode')
+    if (prevBtn && opts.canPrev === false) prevBtn.style.opacity = '0.35'
+    if (nextBtn && opts.canNext === false) nextBtn.style.opacity = '0.35'
+  }
+
+  // 全屏快捷键：F = 应用内全屏（网页全屏，fullscreenWeb，视频铺满窗口盖住
+  // 侧栏顶栏）；Enter = 屏幕全屏（真正的全屏，浏览器原生 requestFullscreen，
+  // 视频铺满整个显示器）；Esc 退出。
+  // 输入框 / 可编辑区域里打字时不抢快捷键（如 AI 总结的提问框）。
+  const onKey = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null
+    const tag = target?.tagName?.toUpperCase() ?? ''
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
+    if (e.key === 'f' || e.key === 'F') {
+      e.preventDefault()
+      art.fullscreenWeb = !art.fullscreenWeb
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      // 用 document.fullscreenElement 直接判断，避免 art.fullscreen 的 getter
+      // 在 Electron 里读到 fullscreenchange 事件同步前的旧值。
+      if (document.fullscreenElement) {
+        art.fullscreen = false
+      } else {
+        art.fullscreen = true
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      art.fullscreenWeb = false
+      art.fullscreen = false
+    }
+  }
+  art.on('keydown', onKey)
+
+  return art
 }

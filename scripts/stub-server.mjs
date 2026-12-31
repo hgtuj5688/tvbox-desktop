@@ -132,8 +132,8 @@ export const DETAIL_EXTRA = {
   vod_play_url: PLAY_URL
 }
 
-/** 最近一次请求的请求头，用于断言自定义 header 透传 */
-export const state = { lastHeaders: null, lastTypes: [], lastPage: 0, classHits: 0, pageCalls: [], typeCalls: [] }
+/** 请求记录：lastHeaders 是最近一次请求头，headersLog 累积每次请求（并发搜索时断言自定义 header 透传用） */
+export const state = { lastHeaders: null, headersLog: [], lastTypes: [], lastPage: 0, classHits: 0, pageCalls: [], typeCalls: [] }
 
 /**
  * 分类树。故意做成两层，而且把真实采集站里那几个「坑」照着搬了进来：
@@ -191,6 +191,7 @@ export function createStub() {
   return createServer((req, res) => {
     const url = new URL(req.url, BASE)
     state.lastHeaders = req.headers
+    state.headersLog.push({ path: url.pathname, headers: req.headers })
     const json = (payload) => {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(payload))
